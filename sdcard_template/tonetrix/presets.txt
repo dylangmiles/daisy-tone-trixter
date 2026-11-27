@@ -204,11 +204,17 @@ eq.hi: [3050, 0.0]
 # 10.8 → 11.9 dB, mic ~11). Makeup 16 → 14.5 takes back the +1.4 dB the gentler ratio added (wet peaked −0.2
 # dBFS). Crest (pedal ~24 vs mic ~15 dB) is the air smoothing the mic hears — NOT chased; a limiter would eat the bite.
 comp: [-28, 2.5, 5, 250, 14.5]
+# ⚠ GUITAR VOLUME 2026-11-27: backed off a touch below 3/4 for headroom. At 3/4 the pickup peaked ~−4.6 dBFS
+# and this preset's +4.5 dB put hard strums at 0.0 dBFS (3 clipped samples). Re-check `levels` / `clips` if it moves.
 # Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
 out.level: 0.63
 pga: 0
-byp.level: 1.6
+byp.level: 1.60
 bk.level: 1.00
+xfmr.on: 1
+xfmr: [6.0, 4.0, 0.10, 10000, -1.5, 1.00]
+ir.dry: 0.00
+comp.auto: 0
 
 ---
 
