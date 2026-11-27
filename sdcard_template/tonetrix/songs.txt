@@ -219,3 +219,14 @@ backing: hotel60
 name: Hotel Cal 75
 backing: hotel75
 # ~75 bpm -- the actual song tempo.
+---
+# The Beatles "Norwegian Wood (This Bird Has Flown)" -- fast 3/4 waltz (sitar riff over acoustic strum),
+# same oom-pah-pah bed as Scarborough Fair: bass on 1, brushes on 2 and 3. Record tempo ~176-180 bpm
+# (the quarter; felt as one big pulse per bar). Beds: gen_backing_loops.py waltz34 --bpm N (2026-11-27).
+name: Norw Wood 120
+backing: waltz120
+# 120 bpm -- learning tempo for the riff.
+---
+name: Norw Wood 176
+backing: waltz176
+# ~176 bpm -- the record tempo.
