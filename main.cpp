@@ -3087,9 +3087,10 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "drive") == 0)
     {
         // Reboot INTO USB drive mode so the host (the studio's Sync) can write the card. Audio stops and
-        // the pedal returns as a USB mass-storage disk; the only way back is a power cycle (v1).
+        // the pedal returns as a USB mass-storage disk; ejecting it on the host resets it back to normal
+        // (auto-return, bench-verified 2026-11-27). A power cycle is only the fallback.
         hw.PrintLine(">> entering USB drive mode -- resetting; the pedal will mount as a disk.");
-        hw.PrintLine(">> power-cycle it once the host is done to return to normal.");
+        hw.PrintLine(">> eject it on the host to return to normal (power-cycle if it doesn't).");
         System::Delay(40);                // let the line flush over CDC before the reset
         RebootToDriveMode();              // never returns
         return;
@@ -3206,7 +3207,8 @@ static void UsbDriveMode(void)
         oled_ok = true;
     }
 
-    auto screen = [](const char* l1, const char* l2, const char* l3, const char* l4) {
+    auto screen = [](const char* l1, const char* l2, const char* l3, const char* l4,
+                     const char* l5 = nullptr) {
         if(!oled_ok)
             return;
         oled_clear();
@@ -3215,7 +3217,8 @@ static void UsbDriveMode(void)
         if(l2) oled_text(0, 24, l2);
         if(l3) oled_text(0, 32, l3);
         if(l4) oled_text(0, 40, l4);
-        oled_text(0, 56, "power off to exit");
+        if(l5) oled_text(0, 48, l5);   // eject diagnostics (usb_msc_eject_diag)
+        oled_text(0, 56, "eject to exit");   // auto-return; power-cycle is the fallback
         oled_flush();
     };
 
@@ -3250,6 +3253,7 @@ static void UsbDriveMode(void)
     // Idle on __WFI (SysTick and the USB interrupt both wake it); repaint on change, 4 Hz at most.
     uint32_t last = 0, lr = 0xFFFFFFFFu, lw = 0xFFFFFFFFu, le = 0xFFFFFFFFu;
     bool     lc = false, lready = false, lpresent = false;
+    char     lej[22] = "";
     for(;;)
     {
         __WFI();
@@ -3286,9 +3290,14 @@ static void UsbDriveMode(void)
         const bool     c = usb_msc_configured();
         const uint32_t r = usb_msc_reads(), w = usb_msc_writes(), e = usb_msc_errors();
         hw.SetLed(ready ? (((now / 250) & 1) || r != lr || w != lw) : ((now / 500) & 1));
-        if(c == lc && r == lr && w == lw && e == le && ready == lready && present == lpresent)
+        char ej[22];
+        usb_msc_eject_diag(ej, sizeof(ej));  // md/ss/pa: what the host sent at eject (see usb_msc.h)
+        const bool ej_changed = strcmp(ej, lej) != 0;
+        if(!ej_changed && c == lc && r == lr && w == lw && e == le && ready == lready
+           && present == lpresent)
             continue;                        // nothing changed
         lc = c; lr = r; lw = w; le = e; lready = ready; lpresent = present;
+        strcpy(lej, ej);
         if(!ready)
             screen(present ? "RE-INSERT CARD" : "INSERT CARD",
                    present ? "to power-cycle it" : nullptr, nullptr, nullptr);
@@ -3297,7 +3306,7 @@ static void UsbDriveMode(void)
             char rw[22], er[22];
             snprintf(rw, sizeof(rw), "rd %lu  wr %lu", (unsigned long)r, (unsigned long)w);
             snprintf(er, sizeof(er), "errors %lu", (unsigned long)e);
-            screen(cap, c ? "host: connected" : "host: waiting", rw, e ? er : nullptr);
+            screen(cap, c ? "host: connected" : "host: waiting", rw, e ? er : nullptr, ej);
         }
     }
 }

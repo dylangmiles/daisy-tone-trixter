@@ -59,6 +59,19 @@ bool     usb_msc_host_ejected(void)
     return hmsc != NULL && hmsc->scsi_medium_state == SCSI_MEDIUM_EJECTED;
 }
 
+extern "C" volatile uint32_t tt_msc_ss_count, tt_msc_prevent_count;
+extern "C" volatile uint8_t  tt_msc_ss_last, tt_msc_ss_state_before, tt_msc_prevent_last;
+void usb_msc_eject_diag(char *out, int cap)
+{
+    USBD_MSC_BOT_HandleTypeDef *hmsc
+        = (USBD_MSC_BOT_HandleTypeDef *)hUsbMsc.pClassDataCmsit[hUsbMsc.classId];
+    const int  st = hmsc ? (int)hmsc->scsi_medium_state : -1;
+    const char md = st == SCSI_MEDIUM_UNLOCKED ? 'U' : st == SCSI_MEDIUM_LOCKED ? 'L'
+                    : st == SCSI_MEDIUM_EJECTED ? 'E' : '?';
+    snprintf(out, cap, "md%c ss%lu:%02x pa%lu:%02x", md, (unsigned long)tt_msc_ss_count,
+             (unsigned)tt_msc_ss_last, (unsigned long)tt_msc_prevent_count, (unsigned)tt_msc_prevent_last);
+}
+
 extern "C" PCD_HandleTypeDef hpcd_USB_OTG_FS;
 void usb_msc_diag(char *out, int cap)
 {

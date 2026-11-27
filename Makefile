@@ -32,7 +32,7 @@ C_SOURCES = \
 	$(LIBDAISY_DIR)/Middlewares/Third_Party/FatFs/src/option/ccsbcs.c \
 	$(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc.c \
 	$(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_bot.c \
-	$(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_scsi.c \
+	audio/usbd_msc_scsi_tt.c \
 	$(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Class/MSC/Src/usbd_msc_data.c \
 	$(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Core/Src/usbd_ctlreq.c
 

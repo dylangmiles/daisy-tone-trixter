@@ -18,6 +18,10 @@ extern "C" {
 bool     usb_msc_start(void);        // sd_init() must already have succeeded
 bool     usb_msc_configured(void);   // host has enumerated and configured us
 bool     usb_msc_host_ejected(void); // host ejected the disk -> drive mode self-resets (auto-return)
+// Eject diagnostics for the panel (counters live in our usbd_msc_scsi_tt.c fork): "md U|L|E" = SCSI medium
+// state now, "ss<n>:<b4>" = START STOP UNIT count + last CDB byte 4 (02 = eject), "pa<n>:<b4>" = PREVENT
+// ALLOW count + last byte 4 (01 lock, 00 unlock). Tells "host never sent an eject" from "eject rejected".
+void     usb_msc_eject_diag(char *out, int cap);
 uint32_t usb_msc_reads(void);        // blocks served, for the panel
 uint32_t usb_msc_writes(void);
 uint32_t usb_msc_errors(void);

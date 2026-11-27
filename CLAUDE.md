@@ -439,7 +439,8 @@ overdub that did not start at the loop top.
 ⚠ **UPDATE 2026-11-27: the Rev A PCB CAN do SDMMC.** It routes all six SD lines to D1..D6 = SDMMC1
 (DAT3/DAT2/DAT1/DAT0/CMD/CLK, from the netlist). The text below describes the SUPERSEDED perfboard. An
 **experimental native driver** is in `audio/sd_sdmmc.c` (same API as `sd_spi.h`, plus multi-block
-`sd_read_blocks`). It's selected with **`make SD_SDMMC=1`**; the default build is still bit-bang. Bring-up knobs
+`sd_read_blocks`). ⚠ **It is the DEFAULT build since 2026-11-27** (`SD_SDMMC ?= 1`, Makefile); `make SD_SDMMC=0`
+gets the old bit-bang SPI driver. Bring-up knobs
 are `SD_SDMMC_DIV=8` (12.5 MHz) and `SD_SDMMC_1BIT=1`. Changing any of these flags auto-cleans `build/`, so pass the
 same flags to `program-dfu`. Notes:
 - It's polled (no DMA, so any RAM works and it's ISR-safe for MSC), with hardware flow control on and internal
@@ -648,6 +649,13 @@ the BOT handle, so `usb_msc_host_ejected()` just READS
 `hUsbMsc.pClassDataCmsit[classId]->scsi_medium_state` (no fork of ST's `usbd_msc_scsi.c`); the drive-mode
 loop polls it ~4 Hz and `NVIC_SystemReset()`s. The studio's Sync ejects at the end, so it comes back on its
 own; power-cycle only if it doesn't.
+⚠ **2026-11-27: `usbd_msc_scsi.c` IS NOW FORKED** as `audio/usbd_msc_scsi_tt.c` (Makefile builds it in place of
+libDaisy's). First real bench eject: Sync unmounted the card but the pedal stayed in drive mode. ST's
+`SCSI_StartStopUnit` REJECTS an eject while the medium is LOCKED (PREVENT ALLOW = 1), so the state never reaches
+EJECTED — the fork honours eject locked or not (no physical medium to protect). It also counts START STOP /
+PREVENT ALLOW commands, shown on the drive-mode panel row 48 as `md<U|L|E> ss<n>:<byte4> pa<n>:<byte4>`
+(`ss…:02` = an eject arrived; `ss0` after an unmount = the host never sent one → the lock theory was wrong).
+✅ BENCH-VERIFIED 2026-11-27: Sync → eject → the pedal reset itself back to normal, no power cycle. ⚠ Re-sync the fork if the libDaisy pin moves.
 ⚠ `irs` lists /tonetrix/ir + current; `ir <name>` loads one LIVE (not saved to the preset — same as the
 encoder menu pick) — the studio's IR picker dropdown uses these. `irtaps` streams the loaded IR's raw f32
 taps (`g_ir_buf`) over the **non-blocking `fsend` transport** (`FsendStartMem`) — the studio runs them
