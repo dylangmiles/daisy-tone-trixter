@@ -139,6 +139,8 @@ bk.level: 1.00
 
 ---
 
+# garrison-classic — the PREVIOUS garrison (garrison.wav + measured 3-band EQ), kept for A/B. Superseded
+# 2026-11-27 by the mic-match IR preset `garrison` below ("both sound great, go with match").
 # garrison — active pre-amp, dialed at the bench 2026-07-24 on the JFET daughter at pga 0.
 # *** REFERENCE: guitar preamp at 3/4 *** — the guitar's own volume sits ahead of the whole
 # pedal, so these numbers only hold at that position. 3/4 is the measured optimum: half->3/4
@@ -154,7 +156,7 @@ bk.level: 1.00
 # ✅ EAR-CONFIRMED 2026-10-24 ("sounding great", bass tighter) -- a PLAYED baseline now.
 # Comp unchanged: crest only 1.6 dB under the mic. Ear A/B: attack 10 ms brings "a bit more shine",
 # 1 ms still great -- kept at 1 for now; try comp.attack 10 if it ever wants more sparkle.
-name: garrison
+name: garrison-classic
 ir: garrison.wav
 in.on: 1
 eq.on: 1
@@ -170,6 +172,34 @@ pga: 0
 # Same levelling as the others -- see tanglewood-slide.
 byp.level: 1.6
 # ⚠ Bed at 1.00 now that the presets are levelled.
+bk.level: 1.00
+
+---
+
+# garrison — ✅ CHOSEN 2026-11-27 (Thornton) over garrison-classic by ear A/B, level-matched. The
+# studio-built MIC-MATCH body IR (mic ÷ raw pickup, take tonetrix-*-1795764672, NT1-A ~20 cm off the
+# soundhole, guitar preamp at 3/4 — pickup peaks ~0 dBFS there, back off a hair if `clips` counts).
+# IR file keeps the name garrison-match.wav. EQ is OFF on purpose: the old EQ was fitted to pull garrison.wav toward the mic, and
+# the match IR already contains that correction — keeping it would apply it twice. Comp/levels copied
+# from garrison so the IR (+EQ) is the only difference. ir.norm 1 (match IR is level-free) — ⚠ trim
+# out.level with `levels` until it matches garrison BEFORE judging by ear. Then re-fit EQ vs the mic
+# (tune_preset.py, cut-preferring) starting from flat.
+name: garrison
+ir: garrison-match.wav
+ir.norm: 1
+in.on: 1
+eq.on: 0
+comp.on: 1
+out.on: 1
+in.level: 0.75
+eq.lo: [285, 0.0]
+eq.mid: [570, 0.0, 1.0]
+eq.hi: [3050, 0.0]
+comp: [-28, 4.0, 1, 250, 16]
+# Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
+out.level: 0.63
+pga: 0
+byp.level: 1.6
 bk.level: 1.00
 
 ---
