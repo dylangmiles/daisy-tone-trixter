@@ -185,7 +185,11 @@ bk.level: 1.00
 # out.level with `levels` until it matches garrison BEFORE judging by ear. Then re-fit EQ vs the mic
 # (tune_preset.py, cut-preferring) starting from flat.
 name: garrison
-ir: garrison-match.wav
+# ⚠ MIN-PHASE (2026-11-27): garrison-match-mp.wav = the same match IR, minimum-phase. The linear-phase original
+# (garrison-match.wav, kept) peaks at 21.3 ms — measured dry→wet delay 21.33 ms on top of the pedal's 3 ms.
+# EQ re-fit vs the mic (take 1795775559, chain on): EQ off = 1.39 dB rms off the mic (classic 2.77); the best
+# fit only reaches 1.08 via a +9 dB 85 Hz shelf chasing a 79/99 Hz room mode → EQ stays OFF.
+ir: garrison-match-mp.wav
 ir.norm: 1
 in.on: 1
 eq.on: 0
