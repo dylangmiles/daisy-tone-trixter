@@ -199,7 +199,11 @@ in.level: 0.75
 eq.lo: [285, 0.0]
 eq.mid: [570, 0.0, 1.0]
 eq.hi: [3050, 0.0]
-comp: [-28, 4.0, 1, 250, 16]
+# ⚠ COMP RE-TUNED vs the mic 2026-11-27 (take 1795776765): ratio 4 → 2.5 (loudness range 8.1 → 10.4 dB, mic
+# 12.3–12.9 — playing dynamics come through), attack 1 → 5 ms (more pick bite: attack peak over note
+# 10.8 → 11.9 dB, mic ~11). Makeup 16 → 14.5 takes back the +1.4 dB the gentler ratio added (wet peaked −0.2
+# dBFS). Crest (pedal ~24 vs mic ~15 dB) is the air smoothing the mic hears — NOT chased; a limiter would eat the bite.
+comp: [-28, 2.5, 5, 250, 14.5]
 # Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
 out.level: 0.63
 pga: 0

@@ -2230,10 +2230,58 @@ static bool DriveFlagTakeIfSet(void)
     return false;
 }
 
+// ---- Return-from-Sync state: come back from drive mode EXACTLY where we were --------------------
+// A studio Sync is `drive` → drive-mode boot → host eject → reset → normal boot, and a normal boot is
+// passthrough on boot_preset by design. So every Sync used to dump the player back on `default` + BYPASS,
+// and takes recorded right after one were silently WET = DRY (bit three takes on 2026-11-27). `drive` now
+// saves the current preset NAME (not index: the Sync may have added/removed presets) + bypass into RTC
+// backup regs; the first normal boot after it restores them and clears the record. A real power-up loses
+// the backup domain (no VBAT), so a cold boot is still transparent on boot_preset, exactly as before.
+// Regs: BKP8R = magic | bypass bit; BKP9R..BKP16R = the name, 32 bytes NUL-padded. (BKP0R drive flag,
+// BKP1R..7R crash record.)
+static constexpr uint32_t kResumeMagic = 0x5E5A0000u; // low bit = bypass
+static constexpr int      kResumeNameRegs = 8;          // 8 × 4 = 32 bytes incl. NUL
+static volatile uint32_t* ResumeReg(int i) { return &RTC->BKP8R + i; } // BKP8R..BKP16R are contiguous
+
+static void ResumeSave(const char* preset, bool bypass)
+{
+    BackupRegAccess();
+    char name[kResumeNameRegs * 4] = {};
+    if(preset)
+        strncpy(name, preset, sizeof(name) - 1);
+    for(int i = 0; i < kResumeNameRegs; i++)
+    {
+        uint32_t w;
+        memcpy(&w, name + 4 * i, 4);
+        *ResumeReg(1 + i) = w;
+    }
+    *ResumeReg(0) = kResumeMagic | (bypass ? 1u : 0u);
+}
+
+// Take (and clear) the saved state. False if there is none (cold boot / normal reset).
+static bool ResumeTake(char* name, int cap, bool* bypass)
+{
+    BackupRegAccess();
+    const uint32_t m = *ResumeReg(0);
+    if((m & 0xFFFF0000u) != kResumeMagic)
+        return false;
+    char buf[kResumeNameRegs * 4 + 1] = {};
+    for(int i = 0; i < kResumeNameRegs; i++)
+    {
+        const uint32_t w = *ResumeReg(1 + i);
+        memcpy(buf + 4 * i, &w, 4);
+    }
+    *ResumeReg(0) = 0; // one-shot: a later watchdog/manual reset is a normal boot again
+    snprintf(name, cap, "%s", buf);
+    *bypass = (m & 1u) != 0;
+    return true;
+}
+
 // Set the flag, then reset -- the next boot comes up in USB drive mode. Never returns.
 static void RebootToDriveMode(void)
 {
     BackupRegAccess();
+    ResumeSave(g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx) : nullptr, g_dsp_bypass);
     RTC->BKP0R = kDriveMagic;
     __DSB();
     NVIC_SystemReset();
@@ -3651,7 +3699,28 @@ int main(void)
         hw.PrintLine("  %d IR file(s) in /tonetrix/ir", g_ir_file_count);
         hw.PrintLine("  %d song(s) -- hold the tuner switch for song select", tt_store_song_count());
     }
-    hw.PrintLine("  ⚠ chain stays BYPASSED at boot. Bypass footswitch toggles it.");
+    // Back from a studio Sync? Restore the preset + bypass the player had before it (see ResumeSave).
+    {
+        char rname[40];
+        bool rbyp = true;
+        if(ResumeTake(rname, sizeof(rname), &rbyp))
+        {
+            const int ri = (rname[0] && g_preset_count > 0) ? dsp_chain_find_preset(rname) : -1;
+            if(ri >= 0)
+            {
+                if(ri != g_preset_idx)
+                    SelectPreset(ri);    // audio-safe: audio is already running here
+                g_dsp_bypass = rbyp;
+                g_oled_dirty = true;
+                hw.PrintLine("  back from Sync: restored preset \"%s\", bypass %s", rname, rbyp ? "ON" : "off");
+            }
+            else
+                hw.PrintLine("  back from Sync: preset \"%s\" is gone from the card -- staying on boot_preset, BYPASSED",
+                             rname);
+        }
+        else
+            hw.PrintLine("  ⚠ chain stays BYPASSED at boot. Bypass footswitch toggles it.");
+    }
 
     hw.PrintLine("");
     hw.PrintLine("---------------------------------------------");

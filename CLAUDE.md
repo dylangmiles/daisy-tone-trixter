@@ -656,6 +656,12 @@ EJECTED — the fork honours eject locked or not (no physical medium to protect)
 PREVENT ALLOW commands, shown on the drive-mode panel row 48 as `md<U|L|E> ss<n>:<byte4> pa<n>:<byte4>`
 (`ss…:02` = an eject arrived; `ss0` after an unmount = the host never sent one → the lock theory was wrong).
 ✅ BENCH-VERIFIED 2026-11-27: Sync → eject → the pedal reset itself back to normal, no power cycle. ⚠ Re-sync the fork if the libDaisy pin moves.
+⚠ **SYNC RESUMES WHERE YOU WERE (2026-11-27):** `drive` also saves the current preset NAME + bypass state in
+`RTC_BKP8R..16R` (`ResumeSave`). The first normal boot after drive mode restores them (`ResumeTake`, one-shot,
+via the audio-safe `SelectPreset`) and prints `back from Sync: restored preset "…"`. Before this, every
+Sync came back on `default` in BYPASS, and three takes that day were silently WET = DRY. A cold power-up
+loses the backup domain, so boot is still transparent on `boot_preset`, by design. If the preset was
+deleted during the Sync, it stays on boot_preset, BYPASSED.
 ⚠ `irs` lists /tonetrix/ir + current; `ir <name>` loads one LIVE (not saved to the preset — same as the
 encoder menu pick) — the studio's IR picker dropdown uses these. `irtaps` streams the loaded IR's raw f32
 taps (`g_ir_buf`) over the **non-blocking `fsend` transport** (`FsendStartMem`) — the studio runs them
