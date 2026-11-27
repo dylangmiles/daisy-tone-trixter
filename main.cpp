@@ -970,7 +970,7 @@ static bool ScanI2c(I2CHandle& i2c)
 // Table 3/4): reg 0x01 Control = HP_EN_L(7) HP_EN_R(6) Mode[5:4] (01=dual-mono) SWS(0); reg 0x02 =
 // Mute_L(7) Mute_R(6) Volume[5:0] (6-bit audio taper, 0x00=−59.5 dB … 0x3F=+4 dB).
 static const uint8_t kHpAmpAddr = 0x60;       // 7-bit I2C
-static uint8_t        g_hp_vol  = 0x1C;        // 0x1C = −13.7 dB — usable default; `hpvol`/menu to adjust
+static uint8_t        g_hp_vol  = 45;          // 45 (0x2D) ≈ −4 dB — default since 2026-11-27 (was 0x1C = 28, too quiet); `hpvol`/menu to adjust
 static bool           g_hp_on   = true;
 
 static void HpWrite(uint8_t reg, uint8_t val)
@@ -3107,6 +3107,12 @@ static void HandleCommand(const char* line)
                      g_ir_active ? "" : "!", g_ir_active ? g_ir_name : "none", g_ir_len);
         hw.PrintLine("    ir.dry      = %6.2f    [0..1]  HP 2.5 kHz dry blend (0 = pure IR)",
                      (double)g_ir_dry);
+        // ⚠ ir.norm + comp.auto are PRESET keys (unity gain staging) the chain dump can't see; reported here
+        // so a dumped preset is complete — the studio's Save preset composes from this and dropped them before.
+        hw.PrintLine("    ir.norm     = %6d    [0..1]  IR normalised to 0 dB in-band (x%.4f applied)",
+                     g_ir_norm ? 1 : 0, (double)g_ir_norm_applied);
+        hw.PrintLine("    comp.auto   = %6d    [0..1]  comp auto-makeup (fixed comp.makeup ignored)",
+                     dsp_chain_comp_auto() ? 1 : 0);
         hw.PrintLine("    byp.level   = %6.2f    [0..8]  bypass make-up (1.00 = true unity)",
                      (double)dsp_chain_byp_level());
         hw.PrintLine("    bk.level    = %6.2f    [0..2]  backing bed", (double)backing_level());
@@ -3417,7 +3423,7 @@ int main(void)
     {
         i2c_ok = ScanI2c(i2c);
         HpAmpApply();                       // bring up the TPA6130A2 headphone monitor (bus up, OLED or not)
-        hw.PrintLine("  HP amp (TPA6130A2 0x60): %s, vol 0x%02X (start −30 dB; `hpvol`/`hp` to adjust)",
+        hw.PrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 (`hpvol`/`hp` to adjust)",
                      g_hp_on ? "dual-mono ON" : "off", g_hp_vol);
     }
     hw.PrintLine("  %s", i2c_ok ? "PASS" : "FAIL");

@@ -680,7 +680,7 @@ Pieces: `usbd_composite.c` (IF4 + terminals + dispatch), `usbd_audio_in.c` (`tt_
 `main.cpp` (inject + `reamp`/`reampmix`). The studio drives it: clip player → pedal reamp-IN, monitor WET →
 headphones, auto-`reampmix` on play/stop (see [[project_usb_audio_routing_convention]]).
 
-⚠ **`dump` prints the chain stages AND a `--- board ---` section** (2026-09-27): IR file + taps, `ir.dry`,
+⚠ **`dump` prints the chain stages AND a `--- board ---` section** (2026-09-27): IR file + taps, `ir.dry`, `ir.norm`, `comp.auto` (both added 2026-11-27 — preset keys the studio's Save preset was silently dropping),
 `byp.level`, `bk.level`, `lp.level`, `pga` (stub), preset, bypass/tuner. `dsp_chain`'s own dump only
 knows the in/eq/comp/out stages; the IR and everything else live in `main.cpp`, so `dump` is
 intercepted in `HandleCommand` to append them. Keys match `presets.txt` so a dumped value is copy-ready.
