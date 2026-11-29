@@ -516,6 +516,41 @@ if(dry > 0.f)
   `g_ir_dry` by `SelectPreset`. ⚠ **The Pico parser ignores the key**, so the card stays cross-readable
   — same fork discipline as `bk.level`.
 
+## SD recording — `audio/recorder.{h,cpp}` (2026-11-29, ✅ WORKING on hardware — CH2 dynamic mic via `ch2mon`, same day)
+
+Records **MAIN** — the final mix handed to the out jack AND the headphone amp, after the tuner mute (=
+USB ch1) — to **`/recordings/take-NNNN-main.wav`**: mono, 48 kHz, **24-bit PCM**.
+
+- **Naming.** `NNNN` = take number = 1 + the highest `take-*` already in the folder (never reused, so a
+  reboot never overwrites). `main` = the signal-graph NODE, same tokens as the USB routing convention.
+  ⚠ **Future streams share the take number**: `take-0007-cha-dry.wav`, `take-0007-chb-wet.wav`, … — one
+  file per stream per take, sorting together and sample-aligned. Mono-per-node rather than one
+  multichannel file, so each is usable on its own.
+- **`/recordings` is at the card ROOT, outside `/tonetrix`** — the studio's Sync only mirrors
+  `/tonetrix`, so it never deletes or overwrites a take.
+- **Start/stop:** the footswitch chord, L+R held 0.8 s, toggles (above) · menu row **Record** (click
+  toggles) · console `rec` / `rec stop` / `rec stat`. Nothing else stops a take — not song changes, not
+  leaving PLAY — except `drive`, `dfu` and the DFU hold, which close it cleanly before resetting.
+- **Split like backing.cpp, in reverse:** `recorder_push()` in the callback copies into a **2.73 s
+  float ring in SDRAM** (never touches the card, counts drops if full); `recorder_service()` in the
+  foreground loop packs 24-bit and writes **4096-sample = 12288 B = exactly 24-sector** chunks.
+  ⚠ The header is **512 B** (RIFF + fmt + a `JUNK` pad + data) so every chunk starts sector-aligned
+  and FatFs hands the buffer straight to a multi-block write.
+- **Power-pull safe-ish:** the header length + FAT entry are refreshed every **5 s** (`f_sync`), so
+  pulling power or the card keeps everything up to the last refresh. Card pulled mid-take →
+  `recorder_abort()` (no I/O).
+- ⚠ **`sd_diskio.c` is no longer write-protected** — `tt_sd_write` was `RES_WRPRT` by design; it now
+  calls `sd_write_blocks`. The recorder is the only FatFs writer, foreground only.
+- ⚠ **SDMMC build only, in practice.** 144 KB/s needed; the bit-bang build (`SD_SDMMC=0`, ~166 KB/s)
+  links but has no margin — `rec stat` would show drops.
+- ⚠ **No running clock on the OLED** — the home title becomes `REC 0007` (song screen: `… REC`),
+  static for the whole take. A ticking timer is I2C traffic, which couples into the very input being
+  recorded (GR-meter crosstalk). `rec` on the console prints the elapsed time.
+- File dates read 1980: `get_fattime()` is libDaisy's stub (no RTC calendar set).
+- **Bench checklist:** `rec stat` during a take with an IR + backing playing → `dropped=0`, ring low,
+  worst-write well under the 2.7 s ring; a preset switch mid-take → still `dropped=0`; pull power
+  mid-take → file opens with all but the last ≤5 s.
+
 ## Footswitch controls (interim, until there is a menu)
 
 | Control | Does |
@@ -538,6 +573,14 @@ swallowed every longer gesture and then said *"release to cancel"*, so a long pr
 nothing but threaten DFU. Each zone now announces itself on the panel.
 | **Bypass footswitch** | toggle the whole chain — the A/B this project turns on |
 | **Tuner footswitch** | toggle the tuner |
+| **LEFT + RIGHT held together 0.8 s** | **toggle an SD recording take** — start when idle, stop when recording; any mode. See *SD recording* |
+
+⚠ **The record chord suppresses everything else** from the moment both feet are down until both are up
+(taps on release, the 0.8 s song-mode holds). The first foot's press edge has already run and is
+**undone the instant the second foot lands**: the left's bypass flip (normal mode), or a right looper
+press (looping song). ⚠ A right press that started/stopped a **backing** song in PLAY cannot be undone —
+land LEFT first there. (Briefly on 2026-11-29 left press was bypass in every mode and a right press
+stopped a take; both REVERTED the same day so song select / loop stop keep the left taps.)
 
 ⚠ Preset selection moved from the tuner footswitch to the **encoder**, which is what the encoder is
 for, and frees the tuner switch to do its actual job. Cycling presets on a footswitch was a stopgap
@@ -634,6 +677,9 @@ recordings** + the `ch2` meter (one `g_chb = in[1]*g_ch2_gain` buffer, reused by
 peak readout and `ch2mon`). Persisted as a GLOBAL default via `config.txt` `ch2gain:` (not per-preset —
 it's a hardware channel balance), applied on every card (re)load; also printed in the `dump` board
 section as `ch2gain`. The studio's **CH B tab** drives it live and seeds its slider from the dump.
+⚠ **`ch2mon <g>`** sums CH B (post-`ch2gain`, raw — no DSP) into the **MAIN** mix, so it reaches the out
+jack, the headphones **and SD recordings** (which record MAIN). Power-on default from **`config.txt`
+`ch2mon:`** (2026-11-29; template ships **1.0**); unset = 0 = off. Applied on boot and every card reload.
 
 ⚠ **`drive`** reboots the pedal INTO USB drive mode from software (for the studio's one-click Sync),
 so the card can be written without the encoder-hold-at-boot gesture. It sets a reset-surviving flag

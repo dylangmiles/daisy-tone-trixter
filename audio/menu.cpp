@@ -15,13 +15,13 @@ static int s_mode  = M_STAGES;
 // ⚠ DAISY PORT: the PGA row is REMOVED. The Pico drove the ES8388's input PGA in 3 dB steps; the
 // Seed3's TAC5242 is hardware-strapped with no software gain control at all, so the row was a
 // control that did nothing. Front-end level is set by the analogue daughter instead.
-static int s_sel   = 0;   // main rows: 0 back,1 Preset,2 IR,3 BK,4 BK level,5 LP level,6 BYP level,7 IR dry,8 Meters,9 I2C,10 HP vol,11+ stage
+static int s_sel   = 0;   // main rows: 0 back,1 Preset,2 IR,3 BK,4 BK level,5 LP level,6 BYP level,7 IR dry,8 Meters,9 I2C,10 HP vol,11 Record,12+ stage
 static int s_stage = 0;   // entered stage (PARAMS / EDIT levels)
 static int s_item  = 0;   // selected item in PARAMS: 0 = "< back", 1 = enable, 2+ = param[item-2]
 static int s_pick  = 0;   // selected entry in the PRESET / IR picker
 static bool s_go_home = false;  // set when "< back" clicked at MAIN; consumed by menu_take_home()
 
-#define N_SPECIAL 11      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol
+#define N_SPECIAL 12      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record
 #define VIS_ROWS  7       // visible list rows below the title (8 text rows total, row 0 = title)
 
 void menu_init(void) { s_mode = M_STAGES; s_sel = 0; s_stage = 0; s_item = 0; s_pick = 0; s_go_home = false; }
@@ -61,6 +61,7 @@ bool menu_event(int turn, bool click) {
             else if (s_sel == 8) { app_gr_set(!app_gr_enabled()); }   // toggle ALL home meters in place
             else if (s_sel == 9) { app_i2c_cycle(); }                 // ⚠ Daisy addition: cycle bus clock
             else if (s_sel == 10){ s_mode = M_HPVOL; }                // ⚠ Daisy addition: headphone monitor volume
+            else if (s_sel == 11){ app_rec_toggle(); }                // ⚠ Daisy addition: SD recorder start/stop, in place
             else                 { s_mode = M_PARAMS; s_stage = s_sel - N_SPECIAL; s_item = 0; }
         }
         return turn || click;
@@ -207,6 +208,10 @@ void menu_render(void) {
             else if (it == 8) snprintf(line, sizeof line, "Meters    %s", app_gr_enabled() ? "on" : "off");
             else if (it == 9) snprintf(line, sizeof line, "I2C     %4dk", app_i2c_khz());
             else if (it == 10) snprintf(line, sizeof line, "HP vol    %2d", app_hp_vol());
+            else if (it == 11) {
+                if (app_rec_active()) snprintf(line, sizeof line, "Record    REC %04d", app_rec_take());
+                else                  snprintf(line, sizeof line, "Record    off");
+            }
             else {
                 Stage *st = dsp_chain_stage(it - N_SPECIAL);
                 // value column at char 10, aligned with the "Meters    <on/off>" row above

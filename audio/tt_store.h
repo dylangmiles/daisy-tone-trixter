@@ -33,6 +33,7 @@ const Preset *tt_store_presets(int *n_out);
 const char *tt_store_boot_preset(void);
 bool        tt_store_gr_meter(bool *was_set);
 float       tt_store_ch2gain(bool *was_set); // CH B input gain default (1.0 if unset)
+float       tt_store_ch2mon(bool *was_set);  // CH B -> main-out mix default (0 = off if unset): puts CH B in the out jack, HP + SD recording
 
 // /tonetrix/songs.txt -- SONG MODE. A song is a name, a preset (by name) and a backing track (a
 // file in /tonetrix/backing, or "none"). Parsed by tt_store_load(); count 0 when the file is absent.

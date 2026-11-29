@@ -29,6 +29,7 @@
 #include "audio/usb_msc.h"
 #include "audio/usb_audio.h"
 #include "audio/looper.h"
+#include "audio/recorder.h"
 extern "C" {
 #include "ff.h"
 #include "ff_gen_drv.h"
@@ -846,6 +847,11 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     if(opk > g_out_peak)
         g_out_peak = opk;
 
+    // ⚠ SD RECORDER tap: MAIN = exactly what the out jack and the headphone amp were just handed (after
+    // the tuner mute). Copies into an SDRAM ring only; the card is written from the foreground.
+    // No-op unless a take is running.
+    recorder_push(g_work, size);
+
     // ⚠ USB capture (5-ch): ch1 MAIN (g_work, final mix) · ch2 CH A DRY (g_usb_dry) · ch3 CH A WET
     // (g_usb_wet, snapshot above) · ch4 CH B DRY (g_chb = in[1] × ch2gain) · ch5 CH B WET (⚠ = g_chb for
     // now, placeholder until a CH B DSP chain exists — then snapshot its processed output here instead).
@@ -1327,7 +1333,8 @@ static void OledSong(void)
     const bool looping = (n > 0) && tt_store_song_type(g_song_idx) == TT_SONG_LOOPING;
     // Top line: state, position, then the same BYP/ON + cpu% the home screen shows, right-justified
     // in the 21-column row (6x8 font, 128 px) so it reads the same wherever the eye is used to it.
-    snprintf(buf, sizeof(buf), "%s %d/%d", play ? "PLAY" : "SELECT", n ? g_song_idx + 1 : 0, n);
+    snprintf(buf, sizeof(buf), "%s %d/%d%s", play ? "PLAY" : "SELECT", n ? g_song_idx + 1 : 0, n,
+             recorder_active() ? " REC" : "");
     oled_text(0, 0, buf);
     snprintf(buf, sizeof(buf), "%s %2d%%", g_dsp_bypass ? "BYP" : " ON", (int)(g_cpu_avg + 0.5f));
     oled_text(128 - 6 * (int)strlen(buf), 0, buf);
@@ -1440,8 +1447,15 @@ static void OledHome(void)
     // --- what is SET ---------------------------------------------------------------------------
     // ⚠ CPU on the title row, where it is glanceable without costing a line. It shares the row's
     // page, so it does not add a page to the flush.
-    snprintf(buf, sizeof(buf), "Tone Trixie %s%3d%%",
-             g_dsp_bypass ? "BYP" : " ON", (int)(g_cpu_avg + 0.5f));
+    // ⚠ While recording the title becomes "REC 0007": static for the whole take, so it costs one repaint
+    // at start/stop and no running clock -- a ticking timer would be I2C traffic coupling into the very
+    // input being recorded (see the GR-meter crosstalk notes). `rec` on the console gives the time.
+    if(recorder_active())
+        snprintf(buf, sizeof(buf), "REC %04d    %s%3d%%", recorder_take(),
+                 g_dsp_bypass ? "BYP" : " ON", (int)(g_cpu_avg + 0.5f));
+    else
+        snprintf(buf, sizeof(buf), "Tone Trixie %s%3d%%",
+                 g_dsp_bypass ? "BYP" : " ON", (int)(g_cpu_avg + 0.5f));
     oled_text(0, 0, buf);
 
     // Show the PENDING preset while the encoder is still moving -- the name must track the knob
@@ -2125,6 +2139,7 @@ static void ReloadCard(void)
     backing_scan();
     IrScan();
     { bool cg_set = false; float cg = tt_store_ch2gain(&cg_set); if(cg_set) g_ch2_gain = cg; } // CH B input gain default
+    { bool cm_set = false; float cm = tt_store_ch2mon(&cm_set);  if(cm_set) g_ch2_mon  = cm; }  // CH B -> main mix default
     const char* boot = tt_store_boot_preset();
     int         idx  = (boot && *boot) ? dsp_chain_find_preset(boot) : 0;
     if(idx < 0)
@@ -2280,6 +2295,7 @@ static bool ResumeTake(char* name, int cap, bool* bypass)
 // Set the flag, then reset -- the next boot comes up in USB drive mode. Never returns.
 static void RebootToDriveMode(void)
 {
+    recorder_stop();                 // close the take cleanly -- the reset would leave it at its last sync
     BackupRegAccess();
     ResumeSave(g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx) : nullptr, g_dsp_bypass);
     RTC->BKP0R = kDriveMagic;
@@ -2409,6 +2425,40 @@ static void CrashReportAtBoot(void)
     CrashPhase(PH_IDLE);
 }
 
+// ---- SD recorder: start/stop shared by the footswitch chord, the menu row and the `rec` command ----
+static void RecStart(void)
+{
+    if(recorder_active())
+        return;
+    if(!g_sd_mounted)
+    {
+        hw.PrintLine("!! rec: no SD card mounted");
+        return;
+    }
+    const int rc = recorder_start();
+    if(rc != 0)
+        hw.PrintLine("!! rec: %s", recorder_err_str(rc));
+    else
+        hw.PrintLine("  >> REC take %d -> %s", recorder_take(), recorder_path());
+    g_oled_dirty = true;
+}
+static void RecStop(void)
+{
+    if(!recorder_active())
+        return;
+    const int take = recorder_take();
+    recorder_stop();
+    uint32_t dropped = 0, max_us = 0, errs = 0;
+    recorder_stats(&dropped, nullptr, &max_us, &errs);
+    hw.PrintLine("  >> REC stop take %d: %lus -> %s  (dropped %lu, worst write %lu us%s)", take,
+                 (unsigned long)recorder_seconds(), recorder_path(), (unsigned long)dropped,
+                 (unsigned long)max_us, errs ? ", ERRORS" : "");
+    g_oled_dirty = true;
+}
+bool        app_rec_active(void)        { return recorder_active(); }
+int         app_rec_take(void)          { return recorder_take(); }
+void        app_rec_toggle(void)        { if(recorder_active()) RecStop(); else RecStart(); }
+
 static void PrintFullReport();
 
 static void HandleCommand(const char* line)
@@ -2521,6 +2571,32 @@ static void HandleCommand(const char* line)
         g_enc_evts  = 0;
         return;
     }
+    // SD recorder. `rec` = start (or report while running) · `rec stop` · `rec stat`.
+    if(strcmp(line, "rec") == 0 || strcmp(line, "rec start") == 0)
+    {
+        if(recorder_active())
+            hw.PrintLine("  recording take %d, %lus -> %s  (`rec stop` to finish)", recorder_take(),
+                         (unsigned long)recorder_seconds(), recorder_path());
+        else
+            RecStart();
+        return;
+    }
+    if(strcmp(line, "rec stop") == 0)
+    {
+        if(recorder_active()) RecStop();
+        else                  hw.PrintLine("  not recording (last: %s)", *recorder_path() ? recorder_path() : "none");
+        return;
+    }
+    if(strcmp(line, "rec stat") == 0)
+    {
+        uint32_t dropped = 0, max_us = 0, errs = 0;
+        int      pct     = 0;
+        recorder_stats(&dropped, &pct, &max_us, &errs);
+        hw.PrintLine("  rec %s take=%d %lus ring=%d%% dropped=%lu worst-write=%lu us errors=%lu  %s",
+                     recorder_active() ? "ON" : "off", recorder_take(), (unsigned long)recorder_seconds(),
+                     pct, (unsigned long)dropped, (unsigned long)max_us, (unsigned long)errs, recorder_path());
+        return;
+    }
     if(strcmp(line, "bk stat") == 0)
     {
         uint32_t un = 0, mx = 0;
@@ -2619,6 +2695,7 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "dfu") == 0)
     {
         hw.PrintLine("rebooting to bootloader...");
+        recorder_stop();
         System::Delay(200);
         System::ResetToBootloader(System::BootloaderMode::DAISY);
         return;
@@ -3658,6 +3735,10 @@ int main(void)
 
             { bool cg_set = false; float cg = tt_store_ch2gain(&cg_set);
               if(cg_set) { g_ch2_gain = cg; hw.PrintLine("  CH B input gain (config) = %.3f", (double)cg); } }
+            // CH B into the MAIN mix at power-on (config `ch2mon`) -- so it is heard on the out jack + HP and
+            // lands in SD recordings without typing `ch2mon` each boot. Unset = 0 = off, as before.
+            { bool cm_set = false; float cm = tt_store_ch2mon(&cm_set);
+              if(cm_set) { g_ch2_mon = cm; hw.PrintLine("  CH B -> main mix (config ch2mon) = %.3f", (double)cm); } }
 
             // Pick the boot preset, falling back to the FIRST one if the name is not found --
             // a config naming a preset that does not exist should not mean no preset at all.
@@ -3759,6 +3840,11 @@ int main(void)
         CrashPhase(PH_IDLE);       // breadcrumb: nothing risky in progress
         uint32_t t = System::GetNow();
 
+        // ---- FOOTSWITCHES ------------------------------------------------------------------------------
+        // Edges + tap/hold/long-hold for BOTH switches first, so the two-foot chord can be judged before
+        // either switch's own action runs.
+        struct FswEv { bool down, press, release, tap, hold, long_hold; };
+        FswEv ev[kNumInputs];
         for(size_t i = 0; i < kNumInputs; i++)
         {
             Input&     in  = inputs[i];
@@ -3785,9 +3871,69 @@ int main(void)
             else if(hold)      in.hold_level = 1;
             if(released_edge)
                 in.down_at = 0;
+            ev[i] = {!now, pressed_edge, released_edge, tap, hold, long_hold};
+        }
+
+        // ⚠ RECORD CHORD (2026-11-29): LEFT + RIGHT held TOGETHER for kRecChordMs TOGGLES an SD recording
+        // take -- start when idle, stop when recording -- in any mode. It is the ONLY footswitch control for
+        // recording. From the moment both are down until BOTH are released every other footswitch action
+        // is suppressed (taps on release, the 0.8 s holds), so the chord never also changes song, enters
+        // song mode or toggles the tuner.
+        // ⚠ Only the FIRST switch's press edge has already run, and it is undone the instant the second
+        // foot lands (not at the threshold), so a sound flip lasts only the gap between the feet and an
+        // aborted chord leaves nothing: the LEFT press's bypass flip (normal mode), or a RIGHT looper press
+        // (looping song). A right press that started/stopped a BACKING song in PLAY cannot be undone --
+        // land LEFT first there.
+        static bool left_flipped = false;           // this left press toggled bypass (undo pending)
+        static constexpr uint32_t kRecChordMs = 800;
+        static bool     chord_lock    = false;      // both have been down together; cleared when BOTH are up
+        static bool     chord_done    = false;      // the toggle fired for this gesture
+        static uint32_t chord_at      = 0;
+        const bool      both_down     = ev[0].down && ev[1].down;
+        if(both_down && !chord_lock)
+        {
+            chord_lock = true;
+            chord_done = false;
+            chord_at   = t;
+            const bool right_first = inputs[1].down_at < inputs[0].down_at;
+            if(!right_first && left_flipped)
+            {
+                g_dsp_bypass = !g_dsp_bypass;       // undo the left press: it was half of the chord
+                g_oled_dirty = true;
+                hw.PrintLine("  >> DSP %s (undo: that press was the record chord)",
+                             g_dsp_bypass ? "BYPASSED" : "ENGAGED");
+            }
+            else if(right_first && g_song == SongState::Play && SongIsLooping())
+                looper_unpress();                   // the right press that began the chord drove the looper
+            left_flipped = false;
+        }
+        if(chord_lock)
+        {
+            for(size_t i = 0; i < kNumInputs; i++)
+            {
+                inputs[i].hold_level = 2;           // no tap / hold / long hold for the rest of these presses
+                ev[i].press = ev[i].tap = ev[i].hold = ev[i].long_hold = false;
+            }
+            if(both_down && !chord_done && (uint32_t)(t - chord_at) >= kRecChordMs)
+            {
+                chord_done = true;
+                app_rec_toggle();
+            }
+            if(!ev[0].down && !ev[1].down)
+                chord_lock = false;
+        }
+
+        for(size_t i = 0; i < kNumInputs; i++)
+        {
+            const bool pressed_edge = ev[i].press;
+            const bool tap          = ev[i].tap;
+            const bool hold         = ev[i].hold;
+            const bool long_hold    = ev[i].long_hold;
 
             if(i == 0)                      // LEFT switch (bypass, in normal mode)
             {
+                if(ev[0].release)
+                    left_flipped = false;           // a completed press keeps its flip
                 switch(g_song)
                 {
                     case SongState::Off:
@@ -3796,6 +3942,7 @@ int main(void)
                         if(pressed_edge)
                         {
                             g_dsp_bypass = !g_dsp_bypass;
+                            left_flipped = true;
                             g_oled_dirty = true;
                             hw.PrintLine("  >> DSP %s%s",
                                          g_dsp_bypass ? "BYPASSED" : "ENGAGED",
@@ -3984,6 +4131,7 @@ int main(void)
         {
             uint32_t t0 = tt_shim_now_us();
             backing_service();
+            recorder_service();     // drain the SD recorder ring (no-op unless a take is running)
             uint32_t d = tt_shim_now_us() - t0;
             if(d > 1000000u)        // ⚠ straddled a GetUs wrap -- discard, do not report a fiction
                 g_t_wraps++;
@@ -4006,6 +4154,10 @@ int main(void)
             }
             else if(!cd_now && cd_last)        // removed
             {
+                if(recorder_active())
+                    hw.PrintLine("!! rec: card pulled mid-take -- take %d kept up to its last 5 s sync",
+                                 recorder_take());
+                recorder_abort();              // no I/O: the card is gone
                 sd_set_offline();
                 g_sd_mounted = false;
                 hw.PrintLine("  SD card removed (re-insert to reload)");
@@ -4134,6 +4286,7 @@ int main(void)
                     oled_flush();
                 }
                 hw.PrintLine("Entering DFU bootloader -- run: make program-dfu");
+                recorder_stop();
                 System::Delay(400);
                 // ⚠ DAISY, not STM. With APP_TYPE = BOOT_SRAM the app is loaded by the Daisy
                 // bootloader; jumping to the STM ROM bootloader would bypass it.

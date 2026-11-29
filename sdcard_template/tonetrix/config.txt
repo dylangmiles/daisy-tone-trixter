@@ -8,6 +8,9 @@ ch2gain: 0.6            # CH B input gain (scales AIN2 into USB ch4/5 + recordin
 #                       # power-on default. 1.0 = unity; omit for unity. Live cmd: `ch2gain <g>`.
 #                       # 0.6 (−4.4 dB) since 2026-11-27: the NT1-A ~20 cm off the Garrison hit 0 dBFS
 #                       # (3251 clipped samples) at 1.0 and wrecked an EQ-fit take.
+ch2mon: 1.0             # CH B mixed into the MAIN out at power-on (out jack, headphones AND SD
+#                       # recordings, which record MAIN). Applied after ch2gain. 0 = off (CH B then
+#                       # reaches only USB ch4/5). Raw CH B -- no DSP chain on it yet. Live: `ch2mon <g>`.
 # ES8388 input PGA gain is per-PRESET (see presets.txt `pga:`) — but as of 2026-07-24 every
 # preset runs pga 0 and should stay there: the ADC clips at 1.35 V pk, and gain ahead of it
 # buys no SNR (+18 dB pga measured +17.4 dB more noise). Make up level digitally instead.

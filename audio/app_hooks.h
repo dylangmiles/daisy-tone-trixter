@@ -35,6 +35,12 @@ void        app_ir_dry_set(float d);
 int         app_hp_vol(void);             // TPA6130A2 headphone volume word, 0..63 (-59.5..+4 dB)
 void        app_hp_vol_set(int v);
 
+// SD recorder (audio/recorder.h). Toggle = start a new take / stop the current one; main.cpp owns the
+// card state, the OLED marker and the console line, so the menu goes through here.
+bool        app_rec_active(void);
+int         app_rec_take(void);           // current take number (valid while active)
+void        app_rec_toggle(void);
+
 // ES8388 input PGA (reg 0x09, both channels). Nibble 0..8 = 0..+24 dB in 3 dB steps.
 // +12 dB (nibble 4) = OPA1642 op-amp daughter; +18 dB (nibble 6) = JFET source-follower
 // daughter. State + the live codec write live in main.cpp. Driven by UART 'pga' + the menu.

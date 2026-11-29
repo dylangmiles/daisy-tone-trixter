@@ -11,7 +11,7 @@
 // or USB host, and SDMMC is impossible on this board — the Daisy's SDMMC CMD line is D5, which is
 // wired to the microSD module's GND (row 15, cut and jumpered). Hence the bit-bang.
 //
-// Read-only, single volume, 512-byte sectors.
+// Single volume, 512-byte sectors. Writes are for the recorder only (see tt_sd_write).
 
 #include "ff.h"
 #include "ff_gen_drv.h"
@@ -45,12 +45,17 @@ static DRESULT tt_sd_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 }
 
 #if _USE_WRITE == 1
-// ⚠ Read-only by design: the card holds presets and IRs, and nothing on the audio path has any
-// business writing to it. Returning RES_WRPRT makes an accidental write fail loudly.
+// ⚠ WRITABLE since 2026-11-29, for the SD recorder (audio/recorder.cpp, /recordings). It used to return
+// RES_WRPRT on the grounds that nothing on the audio path writes the card; the recorder is the one
+// deliberate exception, and it writes from the FOREGROUND only, never the callback. The MSC (drive mode)
+// path writes through sd_write_blocks directly and never came through here.
+// ⚠ sd_write_blocks waits for the card to finish programming, so CTRL_SYNC below can stay a no-op.
+// ⚠ The bit-bang build (SD_SDMMC=0) is ~166 KB/s against the recorder's 144 KB/s: it links and works,
+// but with almost no margin -- `rec stat` will show drops. Record on the SDMMC build.
 static DRESULT tt_sd_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 {
-    (void)lun; (void)buff; (void)sector; (void)count;
-    return RES_WRPRT;
+    (void)lun;
+    return sd_write_blocks((uint32_t)sector, buff, count) ? RES_OK : RES_ERROR;
 }
 #endif
 

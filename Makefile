@@ -53,6 +53,7 @@ CPP_SOURCES = \
 	audio/menu.cpp \
 	audio/oled_shim.cpp \
 	audio/backing.cpp \
+	audio/recorder.cpp \
 	audio/looper.cpp \
 	audio/usb_msc.cpp \
 	audio/usb_audio.cpp \
