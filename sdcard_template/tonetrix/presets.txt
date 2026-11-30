@@ -209,7 +209,11 @@ comp: [-28, 2.5, 5, 250, 14.5]
 # Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
 out.level: 0.63
 pga: 0
-byp.level: 1.60
+# ⚠ byp.level 1.60 → 1.88 (2026-11-30): measured from Studio take 1795778216 (DRY vs WET, K-weighted integrated
+# loudness): engaged was +5.51 dB over bypass, so 1.60 left bypass ~1.4 dB QUIET. Soft playing +6.7, loud +4.7 dB
+# short-term (the comp) -- 1.88 is the integrated middle. ⚠ That take was mid-tuning on 27 Nov and may predate the
+# xfmr; if the A/B still feels off, re-measure from a fresh take (private/docs/debugging/slg110s_balance_2026-11-30/).
+byp.level: 1.88
 bk.level: 1.00
 xfmr.on: 1
 xfmr: [6.0, 4.0, 0.10, 10000, -1.5, 1.00]
@@ -226,39 +230,51 @@ comp.auto: 0
 # before judging this, or the IR is convolving a wet, pre-shaped signal and nothing attributes.
 #
 # No soundbox → no transfer function to capture → borrow the GARRISON IR (captured through an active
-# preamp, like this source; an IR embeds its source pickup as well as the target body, and the
-# tanglewood IR came through a passive K&K). The 110S's piezo sits brighter and quackier than the
-# Garrison's: a cut around 1.2 kHz and a touch more low shelf to start.
-# ⚠ ALL EAR VALUES, UNTUNED. Play it against the Garrison; move eq.mid first (frequency, then depth).
+# preamp, like this source; an IR embeds its source pickup as well as the target body).
 #
-# Level: the SLG's output is active and can run hot. Start with the guitar's volume at 3/4 (the same
-# reference position the garrison preset was dialled at) and watch `clips` on the stats screen — if
-# it counts on hard strums, back the guitar's volume off before touching in.level.
+# ⚠ REBUILT 2026-11-30 ON THE CURRENT `garrison` SETTINGS (was garrison.wav + a 2026-09-18 ear EQ and the
+# old 4:1 / 1 ms-era comp): min-phase match IR, ir.norm, the re-tuned comp, Neve xfmr, out.level 0.63 --
+# so the SLG and the Garrison sit on the same chain and A/B against each other. EQ starts FLAT (eq.on 0):
+# the old SLG EQ was relative to garrison.wav and would be wrong on the match IR.
+# ✅ BALANCED 2026-11-30 from a Studio take (effects ON): EQ fitted toward the garrison (no mic reference
+# exists for a silent guitar), byp.level + out.level measured -- see the keys below.
+# The 2026-09-18 ear findings still worth remembering: the pick transient wanted a slow comp attack (20 ms
+# then; garrison now runs 5 ms), and the SLG's quack sat near 800 Hz, not 1.2 kHz.
+#
+# Level: the SLG's output is active and can run hot -- watch `clips`; back the guitar's volume off before
+# touching in.level.
 name: slg110s
-ir: garrison.wav
+ir: garrison-match-mp.wav
+ir.norm: 1
 in.on: 1
 eq.on: 1
 comp.on: 1
 out.on: 1
 in.level: 0.75
-# ⚠ TUNED BY EAR 2026-09-18 over the console (dump below), guitar volume at 1/3, zero ADC clips in
-# normal play. The three moves that brought the bite back, in the order they mattered:
-#   comp.attack 1 → 20 ms   the 1 ms attack (a K&K bridge-tap safety) was eating the pick transient
-#   eq.mid 1200 → 800 Hz, −3.5 → −2 dB   the quack cut had been sitting on the bite, not the honk
-#   eq.hi −2 → +2 dB at 3.5 kHz   the garrison IR is dark; the SLG wants the shelf up, not down
-eq.lo: [120, 2.5]
-eq.mid: [800, -2.0, 1.2]
-eq.hi: [3500, 2.0]
-comp: [-28, 4.0, 20, 250, 16]
-out.level: 0.45
+# ⚠ EQ MEASURED 2026-11-30 (Studio take 1796070096; private/docs/debugging/slg110s_balance_2026-11-30/).
+# Target = the GARRISON (same chain, so the EQ = garrison dry − SLG dry, 1/3-oct, cut-preferring fit). The SLG is
+# −10..−19 dB HEAVY at 99–125 Hz in EVERY half of both takes (a pickup/preamp trait, not the playing) and 2–3 dB
+# SHORT at 2.5–5 kHz. Fit: 4.45 → 2.04 dB rms off the garrison (wet-vs-wet cross-check agrees, 1.66).
+# EAR-CHECK: if it goes thin, eq.lo −9 → −6 first (2.6 dB rms off, still close); if harsh, eq.hi +3 → +2.
+eq.lo: [150, -9.0]
+eq.mid: [2000, 3.0, 0.5]
+eq.hi: [2850, 3.0]
+comp: [-28, 2.5, 5, 250, 14.5]
+# ⚠ out.level 0.63 → 0.58 (2026-11-30): engaged SLG measured +1.0 dB louder than the garrison take (K-weighted
+# integrated), ~+0.7 after this EQ -- trimmed so switching garrison ↔ slg110s stays level. Indicative (different
+# playing per take); re-check with `levels` if one sounds louder.
+out.level: 0.58
 pga: 0
-# ⚠ byp.level 1.0 (UNITY), NOT the 1.6 the other presets use -- bypass was much louder than engaged
-# at 1.6 (2026-09-18). The SLG's active output runs hotter than the K&K, so the engaged path sits deeper
-# into the compressor (−28 dB threshold, 4:1) and needs less dry-side make-up to match. Trim by ear at
-# playing level from here; if bypass is still louder, go below 1.0 (0.8 ≈ −2 dB) rather than raising
-# out.level, so the preset stays level-matched with the others when switching.
-byp.level: 1.0
+# ⚠ byp.level MEASURED 2026-11-30: engaged was +5.05 dB over bypass (K-weighted integrated loudness, DRY vs WET of
+# the same take) at flat EQ / out 0.63; minus ~0.3 dB for the new EQ after the comp and 0.7 dB for the out.level
+# trim → +4.05 dB → 1.60. ⚠ The gap is level-dependent (the comp): soft playing +6.0, loud +4.2 dB short-term, so
+# bypass reads a touch quiet played softly and a touch loud on hard strums -- 1.60 is the integrated middle.
+byp.level: 1.60
 bk.level: 1.00
+xfmr.on: 1
+xfmr: [6.0, 4.0, 0.10, 10000, -1.5, 1.00]
+ir.dry: 0.00
+comp.auto: 0
 
 ---
 
