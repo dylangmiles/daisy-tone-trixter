@@ -38,7 +38,8 @@ float       tt_store_ch2mon(bool *was_set);  // CH B -> main-out mix default (0 
 // /tonetrix/songs.txt -- SONG MODE. A song is a name, a preset (by name) and a backing track (a
 // file in /tonetrix/backing, or "none"). Parsed by tt_store_load(); count 0 when the file is absent.
 // Later a song may be a looping session with a bpm and triggerable sounds; for now it is these three.
-#define TT_MAX_SONGS 48   // ⚠ was 16: the set list reached 22 on 2026-09-21 and the last songs vanished
+#define TT_MAX_SONGS 96   // ⚠ was 16: the set list reached 22 on 2026-09-21 and the last songs vanished;
+                          // 48 → 96 on 2026-12-01 at 46/48 (tables moved to SDRAM, ~15 KB, DTCM was 94% full)
 int         tt_store_song_count(void);
 const char *tt_store_song_name(int i);      // "" out of range
 const char *tt_store_song_preset(int i);    // "" = keep whatever preset is loaded

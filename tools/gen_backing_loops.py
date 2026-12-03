@@ -540,6 +540,25 @@ STYLES = {
         fill_from=12,
         fill={"snare": [(12, 1.00), (14, 0.80)],
               "hat":   [(12, 0.46), (13, 0.30), (14, 0.40), (15, 0.32)]}),
+
+    # ---- added 2026-12-01 --------------------------------------------------------------------
+    "hoochie": dict(
+        fn="hooch", bpm=132, bars=4, div=16, swing=0.0,
+        note="Driving straight-8th hard rock: kick on 1 and 3 with 8th pushes (the & of 2 and of 3), "
+             "hard backbeat on 2 and 4, steady accented 8th hat, snare run into the turnaround. "
+             "Rock and Roll, Hoochie Koo feel -- harder than `rock`, still no crash under the riff.",
+        # Rick Derringer "Rock and Roll, Hoochie Koo" (2026-12-01): a FEEL, not a cover. Rendered at
+        # 100 / 112 / 122 (learning ramp) and 132 (~the record; an estimate, not measured -- nudge with --bpm).
+        pattern={
+            "kick":  [(0, 1.00), (6, 0.70), (8, 0.95), (10, 0.60)],
+            "snare": [(4, 1.00), (12, 1.00)],
+            "hat":   [(0, 0.72), (2, 0.48), (4, 0.66), (6, 0.48),
+                      (8, 0.72), (10, 0.48), (12, 0.66), (14, 0.50)],
+        },
+        fill_from=12,
+        fill={"snare": [(12, 1.00), (13, 0.70), (14, 0.85), (15, 0.95)],
+              "kick":  [(12, 0.85)],
+              "hato":  [(14, 0.55)]}),
 }
 
 # ----------------------------------------------------------------- rendering

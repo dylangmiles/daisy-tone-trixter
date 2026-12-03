@@ -1,4 +1,5 @@
 // audio/tt_store.cpp — see tt_store.h. Flow-YAML parser for config + presets.
+#include "dev/sdram.h"      // DSY_SDRAM_BSS
 #include "audio/tt_store.h"
 
 #include <stdio.h>
@@ -21,12 +22,15 @@ static char   s_ir[MAX_SD_PRESETS][IR_MAX];
 static int    s_n = 0;
 
 // Songs (songs.txt). Same flow-YAML shape as presets: a "name:" starts a song, "---" optional.
-static char   s_song_name[TT_MAX_SONGS][NAME_MAX];
-static char   s_song_preset[TT_MAX_SONGS][NAME_MAX];
-static char   s_song_backing[TT_MAX_SONGS][IR_MAX];
-static uint8_t s_song_type[TT_MAX_SONGS];
-static float  s_song_bpm[TT_MAX_SONGS];
-static int    s_song_bars[TT_MAX_SONGS];
+// ⚠ IN SDRAM (2026-12-01): ~153 B/song, and DTCMRAM was 94% full -- raising TT_MAX_SONGS there would
+// have eaten the stack's margin. Foreground-only data (parsed at card load, read by the song screen), so
+// SDRAM's latency is irrelevant. Not zeroed at boot: every field is written in song_commit() before use.
+static char    DSY_SDRAM_BSS s_song_name[TT_MAX_SONGS][NAME_MAX];
+static char    DSY_SDRAM_BSS s_song_preset[TT_MAX_SONGS][NAME_MAX];
+static char    DSY_SDRAM_BSS s_song_backing[TT_MAX_SONGS][IR_MAX];
+static uint8_t DSY_SDRAM_BSS s_song_type[TT_MAX_SONGS];
+static float   DSY_SDRAM_BSS s_song_bpm[TT_MAX_SONGS];
+static int     DSY_SDRAM_BSS s_song_bars[TT_MAX_SONGS];
 static int    s_songs = 0;
 
 static char   s_boot[NAME_MAX] = "";

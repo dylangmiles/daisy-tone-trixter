@@ -230,3 +230,22 @@ backing: waltz120
 name: Norw Wood 176
 backing: waltz176
 # ~176 bpm -- the record tempo.
+---
+# Rick Derringer "Rock and Roll, Hoochie Koo" -- driving straight-8th hard rock: kick 1 & 3 with 8th pushes,
+# hard backbeat on 2 & 4, snare run into the turnaround. Beds: gen_backing_loops.py hoochie --bpm N (2026-12-01).
+# A tempo RAMP: start at 100, move up a step once the riff is clean. Record tempo ~130 (estimated, not measured).
+name: Hoochie 100
+backing: hooch100
+# 100 bpm -- slow learning tempo for the riff.
+---
+name: Hoochie 112
+backing: hooch112
+# 112 bpm -- next step up.
+---
+name: Hoochie 122
+backing: hooch122
+# 122 bpm -- nearly there.
+---
+name: Hoochie 132
+backing: hooch132
+# 132 bpm -- about the record tempo; nudge with --bpm if it feels off against the record.

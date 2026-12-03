@@ -62,6 +62,7 @@ usually sits, **not measured against any recording**, so expect to want a nudge.
 | `moon170`   | 170 | Same country-rock bed, almost full speed (record ≈ 180) | **"Bad Moon Rising" — CCR** *(requested 2026-10-28)* |
 | `soull150`  | 150 | **Soul-pop, simplified**: kick 1 & 3, snare 2 & 4, straight hat, no ghosts, no fill | **"Brown Eyed Girl" — Van Morrison** *(requested; the full kit was busy under strummed acoustic)* |
 | `soul150`   | 150 | Bright uptempo soul-pop, full kit, driving 8ths | the busier take on the above |
+| `hooch100` / `hooch112` / `hooch122` / `hooch132` | 100–132 | **Driving straight-8th hard rock**: kick 1 & 3 + 8th pushes, hard 2 & 4, accented 8th hat, snare run into the turnaround | **"Rock and Roll, Hoochie Koo" — Rick Derringer**, a tempo ramp; 132 ≈ the record (estimated) *(requested 2026-12-01)* |
 | `rkbly145`  | 145 | Rockabilly bounce, handclaps doubling the backbeat | **"Crazy Little Thing Called Love" — Queen** *(requested; 156 was too quick)* |
 | `rkbly156`  | 156 | Rockabilly bounce, handclaps doubling the backbeat | brisker take on the above |
 

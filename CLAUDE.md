@@ -596,8 +596,8 @@ the same "multi-100 ms dropout". `g_ir_active` is cleared **first** so the callb
 the convolver before it is re-initialised. ⚠ Never call `SelectPreset()` from the audio callback.
 
 ⚠ **Three fixed caps on the card's contents, all now with a `!!` warning when hit** (each bit us
-silently once): `TT_MAX_SONGS` **48** (was 16 — the set list reached 22 on 2026-09-21 and songs 17+
-vanished), `BACKING_MAX_FILES` **64** (was 16, then 48 until 2026-10-28), and the 32 kB read buffer below. Whenever the card can
+silently once): `TT_MAX_SONGS` **96** (was 16 — the set list reached 22 on 2026-09-21 and songs 17+
+vanished; 48 → 96 on 2026-12-01 at 46/48, with the song tables moved to **SDRAM** — DTCM was 94% full, now 88%), `BACKING_MAX_FILES` **64** (was 16, then 48 until 2026-10-28), and the 32 kB read buffer below. Whenever the card can
 hold more of a thing than a fixed array, it must say when it fills.
 
 ⚠ **The card files are read into one 32 kB buffer, and a longer file is TRUNCATED SILENTLY** — the last
