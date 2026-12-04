@@ -37,8 +37,9 @@ CLI   = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
 # Measured empirically in JLC's Confirm-Parts-Placement editor on order B.20261204 (right-click =
 # clockwise = -90 each, so right*N -> delta (-N*90) mod 360):
 #   right*2 -> 180 (direction-safe: +180 == -180), right*1 -> 270 (-90), right*3 -> 90 (-270).
-# ⚠ The 180 entries are unambiguous. The 90/270 entries carry a SIGN assumption (which way "right"
-#   maps to CCW) that is CONFIRMED only once a re-export is re-uploaded and the part shows seated.
+# ⚠ The 180 entries are unambiguous. The 90/270 entries were VERIFIED by re-uploading B.20261204.4:
+#   the first sign guess was 180 off on ALL three (every +/-90 part needed another right*2), so they
+#   were flipped and re-confirmed seated on B.20261204.5. right-click therefore adds +90 to the delta.
 # ⚠ NOT rotation: U7 (LM2577 TO-263, C5122561) and J10 (DM3AT, C114218) also sit POSITION-offset in
 #   JLC (footprint origin != where JLC centres the part). That is a footprint-anchor issue, not a CPL
 #   rotation, and is left as a manual nudge / future footprint fix — see the order README.
@@ -47,9 +48,9 @@ ROT_FIX = {
     "C8545":    180,   # 2N7002  SOT-23   (Q2)
     "C130046":  180,   # TPA6130 QFN-20   (U5)
     "C114218":  180,   # DM3AT   microSD  (J10)  — rotation only; position still nudged
-    "C67640":   270,   # OPA1642 SOIC-8   (U1,U2,U3)   right*1
-    "C962542":  270,   # INA163  SOIC-14  (U6)         right*1
-    "C5122561":  90,   # LM2577  TO-263-5 (U7)         right*3; + position below
+    "C67640":    90,   # OPA1642 SOIC-8   (U1,U2,U3)   verified B.20261204.4 re-upload
+    "C962542":   90,   # INA163  SOIC-14  (U6)         verified
+    "C5122561": 270,   # LM2577  TO-263-5 (U7)         verified; + position below
 }
 
 # ---- JLC CPL position corrections, keyed by LCSC (CPL-coord mm: +X board-right, +Y = -board-Y) ---
@@ -62,8 +63,8 @@ ROT_FIX = {
 # The proper long-term fix is to re-anchor these two footprints to their pad centre in KiCad; until then
 # this keeps the CPL close. (dx, dy) are added to the exported CPL Mid X / Mid Y.
 POS_FIX = {
-    "C5122561": (0.0, -1.5),      # U7  LM2577  -> tab-pad centre
-    "C114218":  (-0.075, -0.175), # J10 DM3AT   -> pad bbox centre
+    "C5122561": (0.0, -3.34),     # U7  LM2577  -> toward tab; converged: −1.5→+29 down, −3.79→−7 up => −3.34
+    "C114218":  (-0.075, -0.175), # J10 DM3AT   -> pad bbox centre (verified seated B.20261204.4)
 }
 
 
