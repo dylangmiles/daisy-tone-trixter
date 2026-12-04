@@ -60,5 +60,9 @@ export Gerbers + BOM + CPL from KiCad. Finish = **ENIG** (flatter pads for assem
 
 Then in KiCad: open `tone_trixter.kicad_pcb`, **Tools → Update PCB from Schematic (F8)** to pull in
 the 102 footprints (the schematic has them all assigned), place per the mock-up, route, DRC, 3D-check
-against the box height, Gerbers. One plane (bottom pour), star at power entry; no copper within 1 mm
-of the edge; mounting holes become plane-bonded once the enclosure bond is finalised.
+against the box height, Gerbers. **4-layer stackup** (Rev B, 2026-11-30): **F.Cu** + **B.Cu** signal
+(components single-side on B.Cu), **In1.Cu = +9VA plane**, **In2.Cu = ground**; the split **GNDA/GNDD
+pours run on F.Cu + In2.Cu + B.Cu**, joined at the single **NT1 star** at power entry. (Was a 2-layer
+single bottom pour through Rev A — the stackup went 4-layer during the Rev B re-layout.) No copper within
+1 mm of the edge; the two front-corner M3 mounting holes (H1/H2) are **copper-free NPTH** (nylon posts, so
+no GNDA↔GNDD metal tie — [[project_ground_plane_scheme_2026-10-31]]).

@@ -182,7 +182,7 @@ f1   = S.add(Sym("Device", "Polyfuse", "F1", "500mA", g(14, 7), 90, footprint=FP
 d1   = S.add(Sym("Device", "D_Schottky", "D1", "SS34", g(22, 7), 180, footprint=FP["SMA"], fields={"LCSC": "C8678", "Note": "= 1N5822 role: adapter OR"}))
 j_bt = S.add(Sym("Connector", "Conn_01x02_Pin", "J4", "Battery lead", g(6, 14), 0, footprint=FP["JST2"], fields={"Note": "Beston 9 V pack: pin1 +, pin2 − (goes to OUT ring, not to GND)"}))
 d2   = S.add(Sym("Device", "D_Schottky", "D2", "SS34", g(22, 13), 180, footprint=FP["SMA"], fields={"LCSC": "C8678", "Note": "battery OR"}))
-d3   = S.add(Sym("Device", "D_TVS", "D3", "SMAJ15A", g(30, 10), 90, footprint=FP["SMA"], fields={"LCSC": "C86819"}))  # C86819 = SMAJ15A/TR13, 59k stock (C129213 was out of stock)
+d3   = S.add(Sym("Device", "D_TVS", "D3", "SMAJ15A", g(30, 10), 270, footprint=FP["SMA"], fields={"LCSC": "C86819"}))  # C86819 = SMAJ15A/TR13, 59k stock (C129213 was out of stock). ⚠ rot 270 (was 90) so pin1=cathode faces the VIN bus — see the D3 wiring note below (Rev B backlog #4)
 c_b1 = C("100u/25V", g(34, 10), 0, fp="Cel", polar=True)
 c_b2 = C("10u", g(38, 10), 0)
 c_b3 = C("100n", g(42, 10), 0)
@@ -194,9 +194,19 @@ S.glabel("BATT-", j_bt.pin(2), 0)
 vin_bus_y = d1.pin(1)[1]
 S.wire(d1.pin(1), (c_b3.pin(1)[0], vin_bus_y))
 S.wire(d2.pin(1), (d2.pin(1)[0] + G, d2.pin(1)[1])); S.wire((d2.pin(1)[0] + G, d2.pin(1)[1]), (d2.pin(1)[0] + G, vin_bus_y)); S.junction((d2.pin(1)[0] + G, vin_bus_y))
+# ⚠ Rev B FIX (backlog #4 — root cause of the board #1 power bring-up saga, 2026-11-18): D3 was
+#   REVERSED on Rev A — anode on VIN, cathode on GND — so it acted as a plain forward diode VIN→GND
+#   and clamped VIN to ~0.7 V. The error was HERE: the loop special-cased d3 to pin(2)→VIN.
+#   D3 is Device:D_TVS, a BIDIRECTIONAL symbol (pins A1/A2, NON-polarised) — the symbol gives no
+#   polarity. SMAJ15A is UNIDIRECTIONAL, so polarity is set by the D_SMA FOOTPRINT: pad 1 = cathode
+#   (verified 2026-11-29 against the KiCad lib — F.Fab cathode bar + triangle apex at pad 1, same as
+#   D_Schottky pin1=K). KiCad maps symbol pin1→pad1, so pin(1)→VIN puts the CATHODE on VIN (correct:
+#   reverse-biased, blocks to 15 V). D3 now wires exactly like the caps (pin1=top→VIN, pin2=bot→GND).
+#   ⚠ The symmetric symbol can't constrain the placed part's orientation — the CPL rotation review
+#   MUST confirm the band (cathode) faces VIN at placement (backlog #4; audit all polarised parts).
 for c in (d3, c_b1, c_b2, c_b3):
-    top = c.pin(1) if c is not d3 else c.pin(2)
-    bot = c.pin(2) if c is not d3 else c.pin(1)
+    top = c.pin(1)
+    bot = c.pin(2)
     S.wire((top[0], vin_bus_y), top); S.junction((top[0], vin_bus_y))
     gnd(bot, "GNDD")
 rail("VIN", (c_b3.pin(1)[0], vin_bus_y))
@@ -243,7 +253,8 @@ q = seed.pin(21); S.wire(q, (q[0] + G, q[1])); rail("+3V3A", (q[0] + G, q[1]))
 seed_net(22, "ENC_A"); seed_net(23, "ENC_B")
 seed_net(26, "LED1"); seed_net(27, "LED2")
 seed_net(28, "FSW_R"); seed_net(32, "FSW_L")
-for n in (24, 25, 29, 30, 31, 34, 35, 36, 37): S.noconnect(seed.pin(n))   # 33/D26 now drives PH_EN (phantom enable)
+for n in (24, 25, 29, 30, 31, 34, 36, 37): S.noconnect(seed.pin(n))   # 33/D26→PH_EN; 35/D28→SD_PWR_EN (below)
+seed_net(35, "SD_PWR_EN")   # D28 (pin 35) — microSD VDD load-switch enable, ACTIVE LOW (LOW = card on). Rev B #6 = the shipped Rev A D28 bodge formalised onto the PCB (private/docs/sd_coldboot_bodge_revA.md).
 q = seed.pin(38); S.wire(q, (q[0] + G, q[1])); rail("+3V3D", (q[0] + G, q[1]))
 q = seed.pin(39); S.wire(q, (q[0] + G, q[1])); rail("VIN", (q[0] + G, q[1]))
 q = seed.pin(40); S.wire(q, (q[0] + G, q[1])); S.wire((q[0] + G, q[1]), (q[0] + G, q[1] - 2*G)); gnd((q[0] + G, q[1] - 2*G), "GNDD")
@@ -469,13 +480,18 @@ for i, (net, lab) in enumerate((("LED1", "engaged"), ("LED2", "record"))):
 
 # --- microSD
 y = 100
-note("microSD — push-push socket ON THE SDMMC PINS (D1–D6). Bit-bang SPI fallback = 4 pin numbers in sd_spi.h: CS=D1 MOSI=D5 SCK=D6 MISO=D4 (brief §3.7).", g(X, y - 3), 1.8)
+note("microSD — DM3AT on the SDMMC1 PINS (D1–D6): native 4-bit hardware SD is the default driver (sd_sdmmc.c, 2026-11-27 → 31 GB Mac auto-mount). ⚠ KEEP D1–D6 — moving off SDMMC1 forces slow bit-bang SPI (sd_spi.h fallback CS=D1 MOSI=D5 SCK=D6 MISO=D4). VDD is SWITCHED (Rev B #6, below).", g(X, y - 3), 1.8)
 sd = S.add(Sym("Connector", "Micro_SD_Card_Det_Hirose_DM3AT", "J10", "microSD DM3AT", g(X + 16, y + 8), 0, footprint=FP["SD"], fields={"LCSC": "C114218"}))
 for pin, net in (("1", "SD_DAT2"), ("2", "SD_DAT3"), ("3", "SD_CMD"), ("5", "SD_CLK"), ("7", "SD_DAT0"), ("8", "SD_DAT1")):
     p = sd.pin(pin); q = (p[0] - 4*G, p[1]); S.wire(p, q); S.glabel(net, q, 180)
-p = sd.pin("4"); S.wire(p, (p[0] - 2*G, p[1])); rail("+3V3D", (p[0] - 2*G, p[1]))
-c_sd = C("100n", (p[0] - 2*G - 0*G, p[1] + 0), 0); c_sd.at = (round(p[0] - 6*G, 3), round(p[1] + 2*G, 3))
-S.wire((p[0] - 2*G, p[1]), (c_sd.pin(1)[0], p[1])); S.wire((c_sd.pin(1)[0], p[1]), c_sd.pin(1)); S.junction((p[0] - 2*G, p[1])); gnd(c_sd.pin(2), "GNDD")
+# ⚠ Rev B #6 — pad 4 (SD VDD) is SWITCHED, NOT tied to +3V3D. The Q_sd high-side P-FET load switch
+#   (added at the END of this file, where FP["SOT23"]/rc() exist) drives net SD_VDD, gated by SD_PWR_EN
+#   (D28). This formalises the working+shipped Rev A D28 bodge (private/docs/sd_coldboot_bodge_revA.md):
+#   the card is held OFF through the cold-boot inrush so its POR can't latch, then firmware powers it up
+#   clean (and can VDD-power-cycle a hung card). c_sd + C_out now decouple SD_VDD behind the switch.
+p = sd.pin("4"); q = (p[0] - 2*G, p[1]); S.wire(p, q); S.glabel("SD_VDD", q, 180)
+c_sd = C("100n", (p[0] - 6*G, p[1] + 2*G), 0)
+S.wire(q, (c_sd.pin(1)[0], p[1])); S.wire((c_sd.pin(1)[0], p[1]), c_sd.pin(1)); S.junction(q); gnd(c_sd.pin(2), "GNDD")
 p = sd.pin("6"); S.wire(p, (p[0] - 2*G, p[1])); gnd((p[0] - 2*G, p[1]), "GNDD")
 p = sd.pin("9"); S.wire(p, (p[0] - 2*G, p[1])); gnd((p[0] - 2*G, p[1]), "GNDD")
 p = sd.pin("10"); q = (p[0] - 4*G, p[1]); S.wire(p, q); S.glabel("SD_CD", q, 180)
@@ -653,6 +669,23 @@ seed_net(33, "PH_EN")   # D26 / PD11 — phantom enable GPIO (firmware; default 
 #   PLACE both tight to U7 pin5 on the board.
 rc('C', "10u",  196, 128, "BST_IN", ('gnd', "GNDD"), fp="C1210", Note="boost input reservoir at U7 pin5 (BST_IN) — place tight to VIN")
 rc('C', "100n", 202, 128, "BST_IN", ('gnd', "GNDD"), Note="boost input HF bypass at U7 pin5")
+
+# ---------------------------------------------------------------- microSD VDD LOAD SWITCH (Rev B #6, 2026-11-29)
+# Formalises the shipped+bench-verified Rev A D28 bodge (private/docs/sd_coldboot_bodge_revA.md): a
+# logic-level P-FET high-side switch in the card's VDD line fixes the cold-boot POR-latch hang. S=+3V3D,
+# D=SD_VDD (→ DM3AT pad 4), G pulled to S by R_gs (100k) so the FET is OFF while D28 is hi-Z at reset =
+# card UNPOWERED through the cold-boot inrush (the whole fix). Firmware drives D28 LOW to power it up
+# clean once the rails settle, and can full-VDD-power-cycle a hung card at runtime. ⚠ This is orthogonal
+# to the SDMMC1 data pins (D1–D6) — those stay put; the backlog #6 "re-pin to mirror DM3AT order"
+# refinement is WITHDRAWN (it was bit-bang-era; re-pinning would lose native SDMMC + the 31 GB auto-mount).
+# Created LAST so refs/UUIDs don't shift (same reason as the TPA/XLR blocks).
+q_sd = S.add(Sym("Transistor_FET", "Q_PMOS_GSD", ref("Q"), "AO3401", g(118, 150), 0, footprint=FP["SOT23"],
+    fields={"LCSC": "C15127", "Note": "AO3401A logic-level P-FET (|Vgs(th)|<=1.5 V, Rds~0.06R), JLC Basic; microSD VDD high-side load switch. S=+3V3D D=SD_VDD G=gate; OFF (R_gs) while D28 hi-Z at reset => card off through cold-boot inrush. = the Rev A D28 bodge."}))
+xg(q_sd, "2", "+3V3D", 'D', 'rail'); xg(q_sd, "3", "SD_VDD", 'U'); xg(q_sd, "1", "SD_PWR_G", 'L')
+rc('R', "100k", 128, 148, "SD_PWR_G", ('rail', "+3V3D"), Note="R_gs: gate→source pull-up => P-FET OFF while D28 is hi-Z at reset (holds the card unpowered through the cold-boot inrush — the POR-latch fix)")
+rc('R', "1k",   128, 154, "SD_PWR_EN", "SD_PWR_G", Note="R_g: D28 gate series (no level-shift needed — whole rail is 3.3 V)")
+rc('C', "10u",  118, 158, "SD_VDD", ('gnd', "GNDD"), fp="C1210", Note="C_out: SD VDD local decouple behind the switch (now effective — card is isolated). PLACE at the DM3AT.")
+rc('R', "4k7",  128, 160, "SD_VDD", ('gnd', "GNDD"), Note="VDD bleed: guarantees VDD actually collapses for a runtime power-cycle recovery (~47 ms tau, ~0.7 mA on). Cold-boot fix doesn't need it; power-cycle recovery does.")
 
 # ---------------------------------------------------------------- write
 # --- project files: TT symbol library, sym-lib-table, .kicad_pro (created once, never overwritten)
