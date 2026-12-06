@@ -4387,9 +4387,13 @@ int main(void)
         if(sw_now && sw_down_at == 0)
             sw_down_at = t;
 
-        // QUICK VOLUME -- see g_quick. Home / song screens only; the menu and stats keep the knob.
-        if(inc != 0 && !g_stats_screen && !g_in_menu && (sw_now || g_quick != QUICK_OFF))
+        // QUICK VOLUME -- see g_quick. Everywhere except the stats screen, INCLUDING the menu
+        // (2026-12-06: picking a take leaves you in the menu, and HP volume must be reachable there).
+        // In the menu a PLAIN turn still navigates; only press+turn (or a turn while the overlay is
+        // up) goes to the volume, and that press is consumed, so it never selects the menu row.
+        if(inc != 0 && !g_stats_screen && (sw_now || g_quick != QUICK_OFF))
         {
+            g_menu_at = t;                      // volume activity keeps an open menu from timing out
             if(sw_now && (t - sw_down_at) < kQuickPressMs)
             {
                 // shaft rocked by the push itself -- drop it (neither volume nor preset)
@@ -4547,7 +4551,7 @@ int main(void)
                 // QUICK VOLUME press+turn released: consumed, not a click.
                 g_quick_at = t;
             }
-            else if(sw_down_at != 0 && held_ms < kDfuHoldMs && g_quick != QUICK_OFF && !g_in_menu
+            else if(sw_down_at != 0 && held_ms < kDfuHoldMs && g_quick != QUICK_OFF
                     && !g_stats_screen && held_ms < kStatsHoldMs)
             {
                 // QUICK VOLUME overlay up: a click steps HP -> BK -> CH1 -> CH2 -> HP instead of
