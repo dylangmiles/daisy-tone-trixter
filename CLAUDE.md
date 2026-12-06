@@ -551,6 +551,30 @@ USB ch1) — to **`/recordings/take-NNNN-main.wav`**: mono, 48 kHz, **24-bit PCM
   worst-write well under the 2.7 s ring; a preset switch mid-take → still `dropped=0`; pull power
   mid-take → file opens with all but the last ≤5 s.
 
+### Playing takes back — menu row **Takes** (`audio/takes.{h,cpp}`, 2026-12-06, ⚠ built, NOT yet bench-tested)
+
+MAIN menu → **Takes** (row 12, after Record) → picker: `stop`, then every `take-NNNN-<stream>.wav`
+**newest first**, shown as `0007 main      1:23` (`*` = playing). Click a take = play it once; click
+`stop` = stop. The cursor opens on the newest take, so "hear what I just played" is click-click. The
+row reads `Takes     >0007` while one plays. Console: `takes` (list) · `take <n>|off`.
+
+- **The player is the backing engine's ONE-SHOT mode** (`backing_play_file()`): same SDRAM ring, same
+  post-chain mix point (out jack + headphones), but it plays **once** and stops itself, at **unity**
+  (ignores `bk.level` — a take is MAIN as it was heard). End-of-file: the producer sets `s_eof`, the
+  callback sets `s_done` when the ring then runs dry (not counted as an underrun), and the next
+  `backing_service()` closes the file — never `f_close` from the callback.
+- ⚠ **One streaming engine**: a take replaces any backing track, and song mode's `SongPick`/`SongGo`
+  stop a take like they stop a backing. `backing_current()` is −1 during a take (BK row shows `off`).
+- ⚠ **Recording while a take plays records the take** (MAIN includes the backing mix) — allowed, it is
+  overdub-onto-a-take. Playing the take **being recorded** is refused (`! recording it now`).
+- Rescanned on every picker entry (one directory read), newest `TAKES_MAX` = 64 listed, `!!` when
+  more. Length is from the file size assuming the recorder's format (512 B header, 24-bit mono 48 k).
+  Table is in SDRAM (DTCM ~88 %).
+- 24-bit takes go through the engine's int16 ring — fine for listening, not a bit-exact path.
+- **Bench checklist:** record a take, Takes → newest is selected → click → hear it, row shows
+  `>NNNN`, stops by itself at the end with `bk stat` underruns unchanged; play a take with a backing
+  track on → backing stops; start a take, then enter song select → take stops.
+
 ## Footswitch controls (interim, until there is a menu)
 
 | Control | Does |
@@ -667,7 +691,7 @@ stage/param language — it only ever needed a line of text delivered to it. Boa
 in front of it in `HandleCommand()`.
 
 `help` · `status` · `presets` · `preset <n|name>` · `bypass on|off` · `tuner on|off` · `gr on|off` ·
-`bk` · `bk <n>|off` · `bklevel <0..2>` · `lplevel <0..2>` · `irdry <0..1>` · `irs` · `ir <name>` ·
+`bk` · `bk <n>|off` · `takes` · `take <n>|off` · `bklevel <0..2>` · `lplevel <0..2>` · `irdry <0..1>` · `irs` · `ir <name>` ·
 `irfreq` · `ircomb` · `irtaps` · `iron on|off` · `fsend <path>` · `reamp` · `reampmix <live> <reamp>` ·
 `phantom on|off` · `ch2` · `ch2gain <g>` · `ch2mon <gain>` ·
 `usbstat` · `heartbeat on|off` · `drive` · `dfu` — plus every `dsp_chain` command.

@@ -30,6 +30,7 @@
 #include "audio/usb_audio.h"
 #include "audio/looper.h"
 #include "audio/recorder.h"
+#include "audio/takes.h"
 extern "C" {
 #include "ff.h"
 #include "ff_gen_drv.h"
@@ -2511,6 +2512,8 @@ static void HandleCommand(const char* line)
         hw.PrintLine(" -- backing tracks --");
         hw.PrintLine("  bk                list backing tracks");
         hw.PrintLine("  bk <n>|off        play / stop a backing track");
+        hw.PrintLine("  takes             list /recordings, newest first");
+        hw.PrintLine("  take <n>|off      play a take once (n from `takes`, 0 = newest) / stop");
         hw.PrintLine("  bklevel <0..2>    backing level");
         hw.PrintLine("  reamp             USB reamp OUT status (streaming, packets, mix)");
         hw.PrintLine("  reampmix <l> <r>  chain-in mix: 1 0 play / 0 1 bit-exact A/B / 1 1 over");
@@ -2856,6 +2859,39 @@ static void HandleCommand(const char* line)
     {
         if(strcmp(line + 3, "off") == 0) { backing_stop(); hw.PrintLine("bk off"); }
         else                             { backing_play(atoi(line + 3)); }
+        return;
+    }
+    if(strcmp(line, "takes") == 0)
+    {
+        takes_scan();
+        const int pl = takes_playing();
+        hw.PrintLine("  %d take(s) in /recordings%s", takes_count(), takes_truncated() ? " (newest only)" : "");
+        for(int i = 0; i < takes_count(); i++)
+        {
+            const uint32_t s = takes_seconds(i);
+            hw.PrintLine("  %c%2d %04d %-8s %3lu:%02lu", i == pl ? '*' : ' ', i, takes_number(i), takes_stream(i),
+                         (unsigned long)(s / 60), (unsigned long)(s % 60));
+        }
+        return;
+    }
+    if(strncmp(line, "take ", 5) == 0)
+    {
+        if(strcmp(line + 5, "off") == 0)
+        {
+            takes_stop();
+            hw.PrintLine("take off");
+            return;
+        }
+        if(takes_count() == 0)
+            takes_scan();                   // `take 0` straight after boot works without `takes` first
+        const int i  = atoi(line + 5);
+        const int rc = takes_play(i);
+        if(rc == 0)
+            hw.PrintLine("  >> TAKE %s (%lus)", takes_path(i), (unsigned long)takes_seconds(i));
+        else
+            hw.PrintLine("!! take %d: %s", i,
+                         rc == TAKES_ERR_RECORDING ? "that take is being recorded" : backing_err_str(rc));
+        g_oled_dirty = true;
         return;
     }
     if(strncmp(line, "byplevel ", 9) == 0)

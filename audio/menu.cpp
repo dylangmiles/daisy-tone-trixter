@@ -6,22 +6,23 @@
 #include "audio/oled_shim.h"
 #include "audio/backing.h"
 #include "audio/looper.h"
+#include "audio/takes.h"
 
 #include <stdio.h>
 
-enum { M_STAGES, M_PARAMS, M_EDIT, M_PRESET, M_IR, M_PGA, M_BACKING, M_BKLEVEL, M_LPLEVEL, M_BYPLEVEL, M_IRDRY, M_HPVOL };
+enum { M_STAGES, M_PARAMS, M_EDIT, M_PRESET, M_IR, M_PGA, M_BACKING, M_BKLEVEL, M_LPLEVEL, M_BYPLEVEL, M_IRDRY, M_HPVOL, M_TAKES };
 
 static int s_mode  = M_STAGES;
 // ⚠ DAISY PORT: the PGA row is REMOVED. The Pico drove the ES8388's input PGA in 3 dB steps; the
 // Seed3's TAC5242 is hardware-strapped with no software gain control at all, so the row was a
 // control that did nothing. Front-end level is set by the analogue daughter instead.
-static int s_sel   = 0;   // main rows: 0 back,1 Preset,2 IR,3 BK,4 BK level,5 LP level,6 BYP level,7 IR dry,8 Meters,9 I2C,10 HP vol,11 Record,12+ stage
+static int s_sel   = 0;   // main rows: 0 back,1 Preset,2 IR,3 BK,4 BK level,5 LP level,6 BYP level,7 IR dry,8 Meters,9 I2C,10 HP vol,11 Record,12 Takes,13+ stage
 static int s_stage = 0;   // entered stage (PARAMS / EDIT levels)
 static int s_item  = 0;   // selected item in PARAMS: 0 = "< back", 1 = enable, 2+ = param[item-2]
 static int s_pick  = 0;   // selected entry in the PRESET / IR picker
 static bool s_go_home = false;  // set when "< back" clicked at MAIN; consumed by menu_take_home()
 
-#define N_SPECIAL 12      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record
+#define N_SPECIAL 13      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record,Takes
 #define VIS_ROWS  7       // visible list rows below the title (8 text rows total, row 0 = title)
 
 void menu_init(void) { s_mode = M_STAGES; s_sel = 0; s_stage = 0; s_item = 0; s_pick = 0; s_go_home = false; }
@@ -37,6 +38,12 @@ bool menu_take_home(void) { bool h = s_go_home; s_go_home = false; return h; }
 static int         bk_count(void)      { return backing_count() + 1; }
 static const char *bk_name(int i)      { return i <= 0 ? "off" : backing_name(i - 1); }
 static int         bk_active(void)     { return backing_playing() ? backing_current() + 1 : 0; }
+
+// The TAKES picker likewise carries "stop" at index 0, so entry i maps to take i-1 (newest first).
+// s_take_msg is a one-line status shown in the picker title after a refused / failed play.
+static const char *s_take_msg = 0;
+static int  tk_count(void)  { return takes_count() + 1; }
+static int  tk_active(void) { int p = takes_playing(); return p >= 0 ? p + 1 : 0; }
 
 static void clamp(int *v, int n) { if (*v < 0) *v = 0; if (*v >= n) *v = n - 1; }
 
@@ -62,6 +69,15 @@ bool menu_event(int turn, bool click) {
             else if (s_sel == 9) { app_i2c_cycle(); }                 // ⚠ Daisy addition: cycle bus clock
             else if (s_sel == 10){ s_mode = M_HPVOL; }                // ⚠ Daisy addition: headphone monitor volume
             else if (s_sel == 11){ app_rec_toggle(); }                // ⚠ Daisy addition: SD recorder start/stop, in place
+            else if (s_sel == 12){                                    // ⚠ Daisy addition: play back a recorded take
+                // Rescan on every entry (one directory read) so a take just recorded shows up at once.
+                // Cursor lands on the playing take, else the NEWEST take -- the usual "hear what I just played".
+                takes_scan();
+                s_take_msg = 0;
+                s_mode = M_TAKES;
+                s_pick = tk_active();
+                if (s_pick == 0 && takes_count() > 0) s_pick = 1;
+            }
             else                 { s_mode = M_PARAMS; s_stage = s_sel - N_SPECIAL; s_item = 0; }
         }
         return turn || click;
@@ -122,6 +138,22 @@ bool menu_event(int turn, bool click) {
             // deliberate glitch as an IR switch, and for the same reason.
             if (s_pick <= 0) backing_stop(); else backing_play(s_pick - 1);
             s_mode = M_STAGES;
+        }
+        return turn || click;
+    }
+
+    if (s_mode == M_TAKES) {                           // ⚠ Daisy addition: play / stop a recorded take
+        int n = tk_count();
+        if (turn) { s_pick += turn; clamp(&s_pick, n); s_take_msg = 0; }
+        if (click) {
+            if (s_pick <= 0) { takes_stop(); s_mode = M_STAGES; }
+            else {
+                // takes_play() blocks briefly (open + header + prime), like a backing pick.
+                int rc = takes_play(s_pick - 1);
+                if (rc == 0)                        s_mode = M_STAGES;
+                else if (rc == TAKES_ERR_RECORDING) s_take_msg = "recording it now";  // stay in the picker
+                else                                s_take_msg = backing_err_str(rc);
+            }
         }
         return turn || click;
     }
@@ -212,6 +244,11 @@ void menu_render(void) {
                 if (app_rec_active()) snprintf(line, sizeof line, "Record    REC %04d", app_rec_take());
                 else                  snprintf(line, sizeof line, "Record    off");
             }
+            else if (it == 12) {
+                int p = takes_playing();
+                if (p >= 0) snprintf(line, sizeof line, "Takes     >%04d", takes_number(p));
+                else        snprintf(line, sizeof line, "Takes");
+            }
             else {
                 Stage *st = dsp_chain_stage(it - N_SPECIAL);
                 // value column at char 10, aligned with the "Meters    <on/off>" row above
@@ -253,6 +290,26 @@ void menu_render(void) {
         oled_text(0, 50, "turn to set, click ok");
     } else if (s_mode == M_BACKING) {
         picker("-- BACKING --", bk_count(), s_pick, bk_name, bk_active());
+    } else if (s_mode == M_TAKES) {
+        // "0007 main    1:23*" -- take, stream, length (m:ss), '*' on the one playing. Own renderer
+        // rather than picker(): the label is built per row, and picker() pads names to 12 chars.
+        if (s_take_msg) { snprintf(line, sizeof line, "! %s", s_take_msg); oled_text(0, 0, line); }
+        else if (takes_count() == 0) oled_text(0, 0, "-- TAKES: none --");
+        else            oled_text(0, 0, "-- TAKES --");
+        int n = tk_count(), act = tk_active();
+        int top = scroll_top(s_pick, n, VIS_ROWS);
+        for (int i = 0; i < VIS_ROWS && top + i < n; i++) {
+            int it = top + i;
+            char tl[40];   // 19 chars in practice; sized for the worst case so nothing truncates mid-format
+            if (it == 0) snprintf(tl, sizeof tl, "stop%s", act == 0 ? "*" : "");
+            else {
+                uint32_t s = takes_seconds(it - 1);
+                snprintf(tl, sizeof tl, "%04d %-7.7s%3lu:%02lu%s", takes_number(it - 1), takes_stream(it - 1),
+                         (unsigned long)(s / 60), (unsigned long)(s % 60), it == act ? "*" : "");
+            }
+            tl[21] = 0;    // 21 columns of 6x8 on the panel
+            row(i, s_pick - top, tl);
+        }
     } else if (false) {
         oled_text(0, 0, "-- PGA --");
         snprintf(line, sizeof line, "+%d dB", app_pga_db());

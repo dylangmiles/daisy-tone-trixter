@@ -76,6 +76,14 @@ static uint32_t s_underruns = 0, s_max_service_us = 0;
 
 static uint8_t  s_raw[CHUNK_BYTES];
 
+// One-shot mode (backing_play_file). s_eof is set by the producer (foreground) once the file is
+// fully read into the ring; s_done is set by the consumer (audio callback) when the ring then runs
+// dry, and the foreground closes the file on its next service() -- never f_close from the callback.
+static bool          s_oneshot = false;
+static volatile bool s_eof     = false;
+static volatile bool s_done    = false;
+static char          s_file_path[64];
+
 const char *backing_err_str(int c) {
     switch (c) {
         case BACKING_ERR_NOFILE: return "no such backing file";
@@ -201,6 +209,7 @@ static bool fill_chunk(void) {
     if (want > left) want = left;
     want -= want % fbytes;                                            // whole frames only
 
+    if (want == 0 && s_oneshot) { s_eof = true; return false; }       // one-shot: stop reading
     if (want == 0) {                                                  // EOF → loop to the top
         if (f_lseek(&s_fil, s_data_start) != FR_OK) { s_playing = false; return false; }
         s_data_pos = 0;
@@ -219,6 +228,7 @@ static bool fill_chunk(void) {
 
 void backing_service(void) {
     if (!s_playing) return;
+    if (s_done) { backing_stop(); return; }                           // one-shot ran out: close here
     uint32_t t0 = time_us_32();
     // Always attempt one chunk -- a starved ring must make progress even on a slow
     // card -- then keep reading until the budget runs out. No ring-level gate: a
@@ -233,18 +243,20 @@ void backing_service(void) {
 
 // -------------------------------------------------------------- selection
 
-int backing_play(int i) {
-    if (i < 0 || i >= s_count) return BACKING_ERR_NOFILE;
+// Open + parse + prime + go. Shared by the indexed (looping) and the one-shot path.
+static int start_path(const char *path, int cur, bool oneshot) {
     backing_stop();
-    if (f_open(&s_fil, s_files[i].path, FA_READ) != FR_OK) return BACKING_ERR_OPEN;
+    if (f_open(&s_fil, path, FA_READ) != FR_OK) return BACKING_ERR_OPEN;
     int rc = parse_header();
     if (rc != 0) { f_close(&s_fil); return rc; }
+    s_oneshot = oneshot;
+    s_eof = s_done = false;
 
     s_head = s_tail = 0;
     s_phase = 0;
     s_phase_inc = ((uint64_t)s_rate << 32) / ENGINE_RATE;
     s_data_pos = 0;
-    s_cur = i;
+    s_cur = cur;
     // Prime an eighth of the ring (~4096 samples, 85 ms) BEFORE the flag goes up. These reads
     // are BLOCKING in the foreground, so they stall audio exactly like an IR switch does --
     // acceptable for a deliberate user action, but worth keeping short. backing_service()
@@ -259,22 +271,44 @@ int backing_play(int i) {
     return 0;
 }
 
+int backing_play(int i) {
+    if (i < 0 || i >= s_count) return BACKING_ERR_NOFILE;
+    return start_path(s_files[i].path, i, false);
+}
+
+int backing_play_file(const char *path) {
+    if (!path || !*path) return BACKING_ERR_NOFILE;
+    strncpy(s_file_path, path, sizeof s_file_path - 1); s_file_path[sizeof s_file_path - 1] = 0;
+    return start_path(s_file_path, -1, true);
+}
+
+bool backing_file_mode(void) { return s_playing && s_oneshot; }
+
 void backing_stop(void) {
     if (s_playing) { f_close(&s_fil); s_playing = false; }
     s_head = s_tail = 0; s_phase = 0; s_cur = -1;
+    s_oneshot = false; s_eof = s_done = false;
 }
 
 // --------------------------------------------------------------- playback
 
 void backing_mix(float *dst, int n) {
-    if (!s_playing || s_level <= 0.0f) return;
+    if (!s_playing || s_done) return;
+    const float lvl = s_oneshot ? 1.0f : s_level;                     // a take plays at unity
+    if (lvl <= 0.0f) return;
 
     // Samples this block will consume, plus one for the interpolator's right-hand tap.
     uint64_t end = s_phase + (uint64_t)n * s_phase_inc;
     uint32_t need = (uint32_t)(end >> 32) + 2;
-    if ((s_head - s_tail) < need) { s_underruns++; return; }          // guitar path untouched
+    if ((s_head - s_tail) < need) {
+        // A one-shot that has read its whole file is FINISHED, not starved: drop the last partial
+        // block (<1.4 ms) and let the foreground close it. Anything else is a real underrun.
+        if (s_oneshot && s_eof) s_done = true;
+        else                    s_underruns++;                         // guitar path untouched
+        return;
+    }
 
-    const float g = s_level * (1.0f / 32768.0f);
+    const float g = lvl * (1.0f / 32768.0f);
     uint64_t ph = s_phase;
     for (int i = 0; i < n; i++) {
         uint32_t idx  = (uint32_t)(ph >> 32);

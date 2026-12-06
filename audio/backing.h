@@ -37,6 +37,15 @@ const char *backing_name(int i);          // "" when out of range
 // negative BACKING_ERR_*. Blocking (opens + parses the header + primes the ring).
 int         backing_play(int i);
 void        backing_stop(void);           // stop and close; ring is discarded
+
+// ONE-SHOT playback of an arbitrary WAV by path (the menu's Takes picker: /recordings/take-*.wav).
+// Same engine, ring and post-chain mix point as a backing track, with two differences:
+//   - it plays ONCE and stops itself at the end of the file (a backing track loops);
+//   - it plays at UNITY, ignoring bk.level -- a take is the MAIN mix as it was heard.
+// Replaces any backing track that is playing (there is one streaming engine). While it plays,
+// backing_current() is -1, so song mode and the BK row read "off". Blocking, like backing_play().
+int         backing_play_file(const char *path);
+bool        backing_file_mode(void);      // true while a one-shot file is playing
 bool        backing_playing(void);
 int         backing_current(void);        // index playing, or -1
 
