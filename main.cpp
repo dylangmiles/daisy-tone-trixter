@@ -231,6 +231,23 @@ static bool          g_in_menu  = false;
 // value, playing a few bars to judge it, then reaching back for the knob takes longer than that.
 static constexpr uint32_t kMenuIdleMs = 60000;
 static uint32_t           g_menu_at   = 0;
+
+// ⚠ QUICK VOLUME (2026-12-06): headphone + backing level straight from the knob, no menu.
+// PRESS AND TURN on the home/song screens = HP volume, and a full-screen overlay opens. While it is
+// up (kQuickIdleMs after the last touch) a plain turn keeps adjusting and a CLICK swaps the target
+// HP <-> BK level (click again swaps back). Plain turn with no overlay is still preset / song.
+//   - Works in song PLAY too, where the plain knob is disabled: press+turn cannot happen by a brush,
+//     and PLAY is exactly when the backing level matters.
+//   - A press that turned is NOT a click and NOT a hold: g_sw_turned suppresses the menu click, the
+//     2 s stats and the 5 s DFU, so dialling volume slowly can never drop the pedal into DFU.
+//   - Turns in the first kQuickPressMs of a press are dropped: pushing a PEC11R can rock the shaft
+//     a detent, which would otherwise turn a menu click into a volume nudge.
+enum { QUICK_OFF = 0, QUICK_HP = 1, QUICK_BK = 2 };
+static int                g_quick        = QUICK_OFF;
+static uint32_t           g_quick_at     = 0;
+static bool               g_sw_turned    = false;
+static constexpr uint32_t kQuickIdleMs   = 2000;
+static constexpr uint32_t kQuickPressMs  = 120;
 static bool          g_oled_dirty = true;
 
 // ⚠ TIMING INSTRUMENTATION. Several rounds of guessing at "the menu is stuck" produced fixes that
@@ -1422,6 +1439,47 @@ static void OledSong(void)
     }
     if(g_song_msg[0])
         oled_text(0, 56, g_song_msg);                           // a status overrides the bottom row
+    oled_flush();
+}
+
+// QUICK VOLUME: apply `inc` detents to the current target. Same step sizes as the menu rows.
+static void QuickAdjust(int inc)
+{
+    if(g_quick == QUICK_HP)
+        app_hp_vol_set(app_hp_vol() + 2 * inc);          // TPA6130A2 word, 2/detent (~2 dB)
+    else if(g_quick == QUICK_BK)
+        backing_set_level(backing_level() + 0.05f * inc); // clamped 0..2 in the setter
+}
+
+// QUICK VOLUME overlay: target name, big value, bar, and what a click does. Text says which control
+// is live -- never the bar alone (colour-blind builder; and there is no colour anyway).
+static void OledQuick(void)
+{
+    char b[24];
+    oled_clear();
+    if(g_quick == QUICK_HP)
+    {
+        const int v = app_hp_vol();
+        oled_text(0, 0, "HEADPHONES");
+        snprintf(b, sizeof(b), "%2d/63", v);
+        oled_text2x(0, 14, b);
+        oled_bar(0, 36, 128, 10, v / 63.f);
+        oled_text(0, 56, "click: backing");
+    }
+    else
+    {
+        const float v = backing_level();
+        oled_text(0, 0, "BACKING LEVEL");
+        snprintf(b, sizeof(b), "%.2f", (double)v);
+        oled_text2x(0, 14, b);
+        oled_bar(0, 36, 128, 10, v / 2.f);
+        // ⚠ A TAKE plays at unity (takes.h) -- say so rather than let the knob look broken.
+        if(backing_file_mode())
+            oled_text(0, 48, "take: fixed unity");
+        else if(!backing_playing())
+            oled_text(0, 48, "(nothing playing)");
+        oled_text(0, 56, "click: headphones");
+    }
     oled_flush();
 }
 
@@ -4254,6 +4312,32 @@ int main(void)
         if(inc != 0 && g_enc_dbg)
             hw.PrintLine("  enc %+ld  (total %ld)", (long)inc, (long)g_enc_total);
 
+        // Switch-down time, shared by QUICK VOLUME (below) and the hold/click handling after it.
+        static uint32_t sw_down_at = 0;
+        const bool      sw_now     = g_enc.Pressed();
+        if(sw_now && sw_down_at == 0)
+            sw_down_at = t;
+
+        // QUICK VOLUME -- see g_quick. Home / song screens only; the menu and stats keep the knob.
+        if(inc != 0 && !g_stats_screen && !g_in_menu && (sw_now || g_quick != QUICK_OFF))
+        {
+            if(sw_now && (t - sw_down_at) < kQuickPressMs)
+            {
+                // shaft rocked by the push itself -- drop it (neither volume nor preset)
+            }
+            else
+            {
+                if(sw_now)
+                    g_sw_turned = true;
+                if(g_quick == QUICK_OFF)
+                    g_quick = QUICK_HP;
+                QuickAdjust((int)inc);
+                g_quick_at   = t;
+                g_oled_dirty = true;
+            }
+            inc = 0;
+        }
+
         if(inc != 0)
         {
             // ⚠ APPLY EVERY ACCUMULATED DETENT, not just one. The callback banks each detent into
@@ -4297,20 +4381,25 @@ int main(void)
             g_oled_dirty = true;
         }
 
-        static uint32_t sw_down_at  = 0;
         static int      hold_drawn  = 0;     // 0 nothing, 1 "release for STATS", 2 DFU countdown
         static int      hold_tenths = -1;
-        bool            sw_held     = g_enc.Pressed();
+        static bool     was_held    = false;
+        bool            sw_held     = sw_now;
         if(sw_held)
         {
-            if(sw_down_at == 0)
+            if(!was_held)
             {
-                sw_down_at  = t;
                 hold_drawn  = 0;
                 hold_tenths = -1;
             }
+            was_held      = true;
             uint32_t held = t - sw_down_at;
-            if(held >= kDfuHoldMs)
+            if(g_sw_turned)
+            {
+                // QUICK VOLUME press+turn: not a hold. No stats prompt, no DFU countdown.
+                g_quick_at = t;                 // keep the overlay up while the knob is held
+            }
+            else if(held >= kDfuHoldMs)
             {
                 if(oled_ok)
                 {
@@ -4384,7 +4473,20 @@ int main(void)
             // repeating 5 s summary line carries every check, which is why it was made comprehensive
             // -- the report was a convenience on top of it, not the only route to the information.
             const uint32_t held_ms = (sw_down_at != 0) ? (t - sw_down_at) : 0;
-            if(sw_down_at != 0 && held_ms < kDfuHoldMs)
+            if(sw_down_at != 0 && g_sw_turned)
+            {
+                // QUICK VOLUME press+turn released: consumed, not a click.
+                g_quick_at = t;
+            }
+            else if(sw_down_at != 0 && held_ms < kDfuHoldMs && g_quick != QUICK_OFF && !g_in_menu
+                    && !g_stats_screen && held_ms < kStatsHoldMs)
+            {
+                // QUICK VOLUME overlay up: a click swaps HP <-> BK instead of opening the menu.
+                g_quick      = (g_quick == QUICK_HP) ? QUICK_BK : QUICK_HP;
+                g_quick_at   = t;
+                g_oled_dirty = true;
+            }
+            else if(sw_down_at != 0 && held_ms < kDfuHoldMs)
             {
                 g_menu_at = t;
                 if(g_stats_screen)
@@ -4417,7 +4519,16 @@ int main(void)
                         g_in_menu = false;
                 }
             }
-            sw_down_at = 0;
+            sw_down_at  = 0;
+            was_held    = false;
+            g_sw_turned = false;
+        }
+
+        // QUICK VOLUME idle timeout -> back to whatever screen was underneath.
+        if(g_quick != QUICK_OFF && !sw_now && (int32_t)(t - g_quick_at) >= (int32_t)kQuickIdleMs)
+        {
+            g_quick      = QUICK_OFF;
+            g_oled_dirty = true;
         }
 
         // Refresh the screen twice a second -- fast enough to feel live when pressing a switch,
@@ -4454,6 +4565,15 @@ int main(void)
                 g_oled_dirty = false;
                 last_oled    = t;
                 OledStats();
+            }
+        }
+        else if(g_quick != QUICK_OFF)
+        {
+            if(g_oled_dirty && (t - last_oled) >= 12)   // on change only, same floor as the menu
+            {
+                g_oled_dirty = false;
+                last_oled    = t;
+                OledQuick();
             }
         }
         else if(g_in_menu)

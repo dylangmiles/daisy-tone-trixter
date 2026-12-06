@@ -581,6 +581,7 @@ row reads `Takes     >0007` while one plays. Console: `takes` (list) · `take <n
 |---|---|
 | **Encoder — turn** | home: select preset (loads its IR) · menu: navigate |
 | **Encoder — short press** | home: open the menu · menu: select. Also prints the full report |
+| **Encoder — PRESS + TURN** | **quick volume** (2026-12-06): HP volume overlay; while it is up (2 s after the last touch) a plain turn keeps adjusting and a **click swaps HP ↔ BK level**. Works on home + song screens, **including song PLAY**. A press that turned is never a click/stats/DFU hold; turns in the first 120 ms of a press are dropped (push-rock). ⚠ BK level is the live `bk.level` — the next preset load resets it; takes play at unity and ignore it |
 | **Encoder — hold 2 s** | **stats screen** (bk ring/underruns, cpu, flush, loop) · short click to leave |
 | **Encoder — hold 5 s** | enter DFU |
 
