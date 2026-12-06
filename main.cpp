@@ -242,7 +242,8 @@ static uint32_t           g_menu_at   = 0;
 //     2 s stats and the 5 s DFU, so dialling volume slowly can never drop the pedal into DFU.
 //   - Turns in the first kQuickPressMs of a press are dropped: pushing a PEC11R can rock the shaft
 //     a detent, which would otherwise turn a menu click into a volume nudge.
-enum { QUICK_OFF = 0, QUICK_HP = 1, QUICK_BK = 2 };
+// Click order: HP -> BK -> CH1 -> CH2 -> HP (2026-12-06: CH1 = the preset's out.level, CH2 = ch2mon).
+enum { QUICK_OFF = 0, QUICK_HP = 1, QUICK_BK = 2, QUICK_CH1 = 3, QUICK_CH2 = 4, QUICK_N = 5 };
 static int                g_quick        = QUICK_OFF;
 static uint32_t           g_quick_at     = 0;
 static bool               g_sw_turned    = false;
@@ -1442,6 +1443,24 @@ static void OledSong(void)
     oled_flush();
 }
 
+// CH1 = the CURRENT PRESET's out.level (the "out" stage's "level" param), so a value dialled by knob
+// is exactly what `dump` prints and can be copied into presets.txt. Live only -- not saved, and the
+// next preset load replaces it. NULL if the chain has no out stage (it always does).
+static Param* QuickOutLevel(void)
+{
+    for(int i = 0; i < dsp_chain_stage_count(); i++)
+    {
+        Stage* st = dsp_chain_stage(i);
+        if(st && strcmp(st->name, "out") == 0)
+            for(int j = 0; j < st->n_params; j++)
+                if(strcmp(st->params[j].name, "level") == 0)
+                    return &st->params[j];
+    }
+    return nullptr;
+}
+
+static constexpr float kCh2MonMax = 4.f;   // matches ch2gain's [0..4]; 1.0 = unity
+
 // QUICK VOLUME: apply `inc` detents to the current target. Same step sizes as the menu rows.
 static void QuickAdjust(int inc)
 {
@@ -1449,37 +1468,87 @@ static void QuickAdjust(int inc)
         app_hp_vol_set(app_hp_vol() + 2 * inc);          // TPA6130A2 word, 2/detent (~2 dB)
     else if(g_quick == QUICK_BK)
         backing_set_level(backing_level() + 0.05f * inc); // clamped 0..2 in the setter
+    else if(g_quick == QUICK_CH1)
+    {
+        if(Param* p = QuickOutLevel())
+        {
+            float v = p->value + p->vstep * inc;          // the param's own step + range (0..2, 0.05)
+            if(v < p->vmin) v = p->vmin;
+            if(v > p->vmax) v = p->vmax;
+            p->value = v;
+            for(int i = 0; i < dsp_chain_stage_count(); i++)   // recompute coeffs next block
+            {
+                Stage* st = dsp_chain_stage(i);
+                if(st && strcmp(st->name, "out") == 0)
+                    st->dirty = true;
+            }
+        }
+    }
+    else if(g_quick == QUICK_CH2)
+    {
+        float v = g_ch2_mon + 0.05f * inc;
+        if(v < 0.f) v = 0.f;
+        if(v > kCh2MonMax) v = kCh2MonMax;
+        g_ch2_mon = v;
+    }
 }
 
-// QUICK VOLUME overlay: target name, big value, bar, and what a click does. Text says which control
-// is live -- never the bar alone (colour-blind builder; and there is no colour anyway).
+// QUICK VOLUME overlay: target name, big value, bar, a note when the control is not audible right
+// now, and the click order with the live target in [brackets]. ⚠ Text says which control is live --
+// never the bar alone (colour-blind builder; and there is no colour anyway).
 static void OledQuick(void)
 {
-    char b[24];
+    char        b[24];
+    const char* title = "";
+    const char* note  = nullptr;
+    float       frac  = 0.f;
     oled_clear();
     if(g_quick == QUICK_HP)
     {
         const int v = app_hp_vol();
-        oled_text(0, 0, "HEADPHONES");
+        title = "HEADPHONES";
         snprintf(b, sizeof(b), "%2d/63", v);
-        oled_text2x(0, 14, b);
-        oled_bar(0, 36, 128, 10, v / 63.f);
-        oled_text(0, 56, "click: backing");
+        frac = v / 63.f;
+    }
+    else if(g_quick == QUICK_BK)
+    {
+        const float v = backing_level();
+        title = "BACKING LEVEL";
+        snprintf(b, sizeof(b), "%.2f", (double)v);
+        frac = v / 2.f;
+        // ⚠ A TAKE plays at unity (takes.h) -- say so rather than let the knob look broken.
+        if(backing_file_mode())     note = "take: fixed unity";
+        else if(!backing_playing()) note = "(nothing playing)";
+    }
+    else if(g_quick == QUICK_CH1)
+    {
+        const Param* p = QuickOutLevel();
+        const float  v = p ? p->value : 0.f;
+        title = "CH1 out.level";
+        snprintf(b, sizeof(b), "%.2f", (double)v);
+        frac = (p && p->vmax > 0.f) ? v / p->vmax : 0.f;
+        // ⚠ Bypass is TRUE UNITY -- the out stage is off, so out.level does nothing until engaged.
+        if(g_dsp_bypass) note = "(bypassed: no effect)";
     }
     else
     {
-        const float v = backing_level();
-        oled_text(0, 0, "BACKING LEVEL");
+        const float v = g_ch2_mon;
+        title = "CH2 level";
         snprintf(b, sizeof(b), "%.2f", (double)v);
-        oled_text2x(0, 14, b);
-        oled_bar(0, 36, 128, 10, v / 2.f);
-        // ⚠ A TAKE plays at unity (takes.h) -- say so rather than let the knob look broken.
-        if(backing_file_mode())
-            oled_text(0, 48, "take: fixed unity");
-        else if(!backing_playing())
-            oled_text(0, 48, "(nothing playing)");
-        oled_text(0, 56, "click: headphones");
+        frac = v / kCh2MonMax;
+        if(v <= 0.f) note = "(CH2 off)";
     }
+    oled_text(0, 0, title);
+    oled_text2x(0, 14, b);
+    oled_bar(0, 34, 128, 10, frac);
+    if(note)
+        oled_text(0, 47, note);
+    static const char* const kRow[QUICK_N] = {"",
+                                              "[HP] BK  CH1  CH2",
+                                              " HP [BK] CH1  CH2",
+                                              " HP  BK [CH1] CH2",
+                                              " HP  BK  CH1 [CH2]"};
+    oled_text(0, 56, kRow[g_quick]);
     oled_flush();
 }
 
@@ -4481,8 +4550,9 @@ int main(void)
             else if(sw_down_at != 0 && held_ms < kDfuHoldMs && g_quick != QUICK_OFF && !g_in_menu
                     && !g_stats_screen && held_ms < kStatsHoldMs)
             {
-                // QUICK VOLUME overlay up: a click swaps HP <-> BK instead of opening the menu.
-                g_quick      = (g_quick == QUICK_HP) ? QUICK_BK : QUICK_HP;
+                // QUICK VOLUME overlay up: a click steps HP -> BK -> CH1 -> CH2 -> HP instead of
+                // opening the menu.
+                g_quick      = (g_quick >= QUICK_N - 1) ? QUICK_HP : g_quick + 1;
                 g_quick_at   = t;
                 g_oled_dirty = true;
             }
