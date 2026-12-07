@@ -42,6 +42,26 @@
 #               so this file stays readable by BOTH pedals — one card, one set of presets.
 #               ⚠ Omit (or 0) means "leave the current level alone", NOT silence.
 #
+# ---- CHANNELS (2026-12-07) -------------------------------------------------------------------
+# One list feeds BOTH channels. A preset's KIND fixes the channel's STRUCTURE -- it is baked in here,
+# never a menu toggle:
+#   kind:       inst (default) -- in -> IR -> eq -> xfmr -> comp -> out.  CH A (guitar) or CH B (stomp box)
+#               voice          -- in -> eq -> comp -> chorus -> reverb -> out.  CH B only (vocal mic)
+#               ref            -- in.level only, NOT mixed into MAIN.  CH B only: the reference mic for IR
+#                                 training -- reaches USB ch4/5 only, so a room mic never feeds the amp
+#               off            -- CH B silent and skipped (power-on default). CH B only.
+#   LEVELS: every channel is in.level -> chain -> out.level, summed into MAIN at unity. There is no
+#   global CH B trim/mix (removed 2026-12-07) -- a mic's gain lives in its preset; the quick-volume
+#   B slot rides b.out.level live.
+#   phantom:    on/off, 48 V WANTED by a voice/ref preset (condenser on, dynamic/ribbon OFF). It never
+#               switches on by itself -- arm it in the menu (48V row). inst/off force it OFF. Omit = off.
+#   eq.hp:      low-cut Hz (rumble / plosives / handling), omit = off.   eq.lp: high-cut Hz, omit = off.
+#   chorus.on + chorus: [rate_Hz, depth_ms, delay_ms, mix]      (voice)
+#   reverb.on + reverb: [size 0..1, damp 0..1, mix 0..1]         (voice; mix is a send -- dry stays)
+#   in.level:   on CH B this is the MIC GAIN after the INA163's fixed ~+30 dB (range 0..16 = +24 dB).
+# CH A's picker lists inst presets only; CH B's lists all. config.txt a.preset / b.preset pick the
+# power-on presets; songs.txt may override either per song. Console: a.preset <name> / b.preset <name>.
+#
 # The firmware's ONLY built-in preset is `default` (a transparent passthrough, the no-card
 # fallback); every voiced preset lives here on the card. Edit freely — the pedal reads this on
 # boot; type `sdreload` over UART to re-read without a power cycle.
@@ -353,3 +373,92 @@ xfmr: [6, 4, 0.1, 10000, -1.5, 1.0]
 # ear-derived make-up for the un-normalised IR + fixed comp makeup — both gone now.
 byp.level: 1.0
 bk.level: 1.00
+
+---
+# =========================================================================
+# CH B presets (2026-12-07). ⚠ EAR-GUESSED STARTING POINTS -- dial live (b.comp.thresh,
+# b.reverb.mix ... or MAIN B on the OLED, double-click to focus B) and write the numbers back here.
+# =========================================================================
+
+# ⚠ 48V SAFETY: `phantom: on` NEVER switches phantom on by itself. Loading such a preset only marks it
+# WANTED (home shows "48V? menu"); you arm it in the menu (48V row -> confirm YES) or with `phantom on`.
+# Loading any preset that does not want it switches it OFF at once.
+# ⚠ byp.level = in.level on the mic presets: bypass is dry and drops the mic gain, so without it a
+# stomp would make the vocal much quieter.
+# ⚠ in.level values below already include the old global b.trim 0.6 (removed 2026-12-07), so the
+# loudness is unchanged. ⚠ b.meter shows the RAW input (before in.level) -- it tells you about ADC
+# clipping (keep peaks below about -3 dBFS by mic distance; no digital gain can undo a clipped ADC).
+
+# off -- CH B silent: nothing processed, nothing summed, phantom off. The power-on default
+# (config.txt b.preset: off); pick it to park CH B when the XLR / jack is empty.
+name: off
+kind: off
+---
+
+# shure8700-vox -- the Shure 8700 DYNAMIC (lollipop grille) for busking vocals. Dynamics are ~20 dB less
+# sensitive than the NT1-A and darker: more mic gain, presence lift, proximity-boom trim.
+# ✅ DIALLED ON THE PEDAL 2026-12-07 (singing loud, R39 = 120R / +34 dB preamp): raw input peaks -13..-4 dBFS
+# with NO clipping (only mic taps clip), so in.level 1.0 = no extra gain. The first guess (in.level 3.6,
+# thresh -22) squashed loud phrases by 12-19 dB.
+name: shure8700-vox
+kind: voice
+phantom: off            # DYNAMIC -- never phantom
+in.level: 1.0
+byp.level: 1.0
+eq.on: on
+eq.hp: 100              # handling noise, plosives
+eq.lo: [200, -2.0]      # proximity-effect boom when sung close
+eq.mid: [4000, 3.0, 1.0]   # presence -- dynamics are dark
+eq.hi: [9000, 1.0]
+comp.on: on
+comp: [-16, 3.5, 3, 120, 4]   # MEASURED 2026-12-07: GR 2-5 dB normal, 7-9 dB loudest
+chorus.on: on
+chorus: [0.8, 2.5, 12, 0.15]
+reverb.on: on
+reverb: [0.55, 0.45, 0.25]
+out.on: on
+out.level: 1.0
+---
+# nt1a-vox -- the Rode NT1-A (CONDENSER, needs 48V -- arm it) as a vocal mic. Very sensitive and already
+# bright: unity mic gain, a little box cut, tame the top rather than add presence.
+name: nt1a-vox
+kind: voice
+phantom: on             # condenser -- WANTED, arm it in the menu
+in.level: 0.6
+byp.level: 0.6
+eq.on: on
+eq.hp: 80
+eq.lo: [150, 0.0]
+eq.mid: [350, -2.0, 1.0]   # boxiness when close
+eq.hi: [10000, -1.5]       # the NT1-A's bright top
+comp.on: on
+comp: [-20, 3.0, 5, 150, 3]
+chorus.on: on
+chorus: [0.8, 2.5, 12, 0.15]
+reverb.on: on
+reverb: [0.55, 0.45, 0.25]
+out.on: on
+out.level: 1.0
+---
+# nt1a-ref -- the NT1-A as the REFERENCE for IR training (pickup -> mic spectral ratio). No DSP and kept
+# OUT of the main mix -- capture USB ch4 (CH B dry, raw) or ch5 (x in.level) with the studio.
+name: nt1a-ref
+kind: ref
+in.level: 1.0
+phantom: on             # condenser -- WANTED, arm it in the menu
+---
+# stomp-plank -- the passive-piezo plank on the 1/4" jack. Same engine as the guitar, its own voice:
+# kick-ish low shelf, scoop the boxy mids, tame the click. No IR until one is captured.
+name: stomp-plank
+kind: inst
+ir: none
+in.level: 0.6           # = the old global b.trim 0.6, folded in
+eq.on: on
+eq.hp: 40
+eq.lo: [100, 4.0]
+eq.mid: [450, -4.0, 1.0]
+eq.hi: [5000, -6.0]
+comp.on: on
+comp: [-14, 4.0, 2, 120, 6]
+out.on: on
+out.level: 1.0

@@ -30,10 +30,11 @@ const Preset *tt_store_presets(int *n_out);
 
 // config.txt: boot preset name ("" if unspecified). gr_meter default, with *was_set
 // telling the caller whether config.txt actually specified it.
-const char *tt_store_boot_preset(void);
+// ⚠ Keys renamed 2026-12-07 (clean break, CH B chain): boot_preset -> a.preset (+ b.preset),
+// ch2gain/ch2mon/b.trim/b.mix were REMOVED (levels live in the preset); they warn and are ignored.
+#define TT_MAX_PRESETS 32   // ⚠ was 12; presets now cover CH B voice/ref too. In SDRAM.
+const char *tt_store_boot_preset(int ch);   // power-on preset for CH_A / CH_B ("" if unspecified)
 bool        tt_store_gr_meter(bool *was_set);
-float       tt_store_ch2gain(bool *was_set); // CH B input gain default (1.0 if unset)
-float       tt_store_ch2mon(bool *was_set);  // CH B -> main-out mix default (0 = off if unset): puts CH B in the out jack, HP + SD recording
 
 // /tonetrix/songs.txt -- SONG MODE. A song is a name, a preset (by name) and a backing track (a
 // file in /tonetrix/backing, or "none"). Parsed by tt_store_load(); count 0 when the file is absent.
@@ -42,7 +43,7 @@ float       tt_store_ch2mon(bool *was_set);  // CH B -> main-out mix default (0 
                           // 48 → 96 on 2026-12-01 at 46/48 (tables moved to SDRAM, ~15 KB, DTCM was 94% full)
 int         tt_store_song_count(void);
 const char *tt_store_song_name(int i);      // "" out of range
-const char *tt_store_song_preset(int i);    // "" = keep whatever preset is loaded
+const char *tt_store_song_preset(int ch, int i);  // a.preset / b.preset override; "" = keep current
 const char *tt_store_song_backing(int i);   // "" = no backing track
 // type: "song" (default) or "looping"; more later. bpm 0 = unspecified; bars 0 = unspecified.
 typedef enum { TT_SONG_PLAIN = 0, TT_SONG_LOOPING = 1 } tt_song_type_t;

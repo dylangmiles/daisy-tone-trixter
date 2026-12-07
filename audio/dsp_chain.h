@@ -1,24 +1,46 @@
-// audio/dsp_chain.h — configurable, menu-ready DSP stage chain for Tone Trixter.
+// audio/dsp_chain.h — per-CHANNEL, menu-ready DSP stage chains for Tone Trixie.
 //
-// Design goals (set 2026-06-07):
-//   - Every effect is a Stage; every tunable is a Param (name/value/min/max/step).
-//   - Stages run in series on the mono block, each independently enable/bypassable.
-//   - A future encoder + OLED menu walks the SAME Param/Stage model that the UART
-//     command interface drives today — so the control surface is swappable, not
-//     rewritten.
-//   - Param changes are real-time safe: a change marks the stage dirty and it
-//     recomputes coefficients once at the next block boundary (never per-sample).
+// ⚠ TWO CHANNELS since 2026-12-07 (CH B chain). Every chain call takes a channel (CH_A / CH_B); each
+// channel owns its own stage INSTANCES (params + filter/comp/delay state), so A and B never share
+// state. The preset LIST is shared (one presets.txt) -- a preset's `kind` says which channel can run it.
 //
-// Current chain order (post-IR; the IR itself is handled in es8388_test.cpp):
-//   EQ (3-band) -> Dynamics (comp/limiter/sustain) -> Output level
+// ⚠ A preset's KIND fixes the channel's STRUCTURE (decided 2026-12-07, builder): it is baked into the
+// preset, never a menu toggle, because it changes which stages exist at all.
 //
-// All control entry points are CORE 0 ONLY (called from the foreground loop that
-// also runs dsp_chain_process). No cross-core access — no locks needed.
+//   kind    stages (in order)                       IR    into MAIN   phantom      channels
+//   inst    in -> [IR] -> eq -> xfmr -> comp -> out  yes   yes         forced OFF   A and B
+//   voice   in -> eq -> comp -> chorus -> reverb -> out  no  yes       preset       B only
+//   ref     in (level only -- IR-training mic)       no    NO          preset       B only
+//   off     (none -- CH B silent, skipped)           no    NO          off          B only
+//
+// `ref` is the measurement mic for deriving body IRs: only its in.level, and kept OUT of the main mix so
+// a room mic never feeds the amp. It reaches only USB ch4/5.
+// `off` is CH B's power-on state and an ordinary card preset: an empty XLR is ~+30 dB of preamp hiss, so
+// an unused CH B must not be summed. Nothing is processed (USB ch5 = silence).
+//
+// ⚠ LEVELS (2026-12-07, builder): BOTH channels are just in.level -> chain -> out.level, summed into MAIN
+// at unity. The old CH B board strip (b.trim before everything, b.mix into MAIN) was DROPPED: every level
+// lives in the preset, so it travels with the mic.
+//
+// ⚠ BYPASS (g_dsp_bypass) bypasses BOTH channels (builder, 2026-12-07): each chain takes its dry path
+// times that channel's byp.level.
+//
+// Console: every chain command is CHANNEL-PREFIXED -- "a.eq.mid_gain 3", "b.reverb on", "b.dump".
+// No unprefixed stage commands (clean break 2026-12-07; the studio follows).
+//
+// All control entry points are foreground-only; the audio callback only calls dsp_chain_process,
+// dsp_chain_in_gain and dsp_chain_ir_enabled.
 #ifndef TT_DSP_CHAIN_H
 #define TT_DSP_CHAIN_H
 
 #include <stdbool.h>
 #include <stddef.h>
+
+enum { CH_A = 0, CH_B = 1, TT_N_CH = 2 };
+
+typedef enum { KIND_INST = 0, KIND_VOICE = 1, KIND_REF = 2, KIND_OFF = 3 } tt_kind_t;
+const char *dsp_chain_kind_name(int kind);   // "inst" / "voice" / "ref" / "off"
+char        dsp_chain_ch_letter(int ch);     // 'a' / 'b'
 
 typedef struct {
     const char *name;     // short token used by the UART/menu (e.g. "mid_gain")
@@ -39,132 +61,102 @@ struct Stage {
     void       *state;       // stage-specific working state
 };
 
-// Global passthrough: when true, EQ + Dynamics are skipped (output level still
-// applies, so levels stay safe). Per-stage `enabled` flags are preserved.
+// Global passthrough for BOTH channels: when true every stage is skipped and each channel applies only
+// its byp.level. Per-stage `enabled` flags are preserved.
 extern volatile bool g_dsp_bypass;
 
-// Build the chain (EQ -> Dynamics -> Output) for the sample rate. out_level_lin
-// seeds the output stage so it reproduces the legacy IR_OUTPUT_SCALE on boot.
-void dsp_chain_init(float fs, float out_level_lin);
+// Build both chains for the sample rate. Allocates the voice-FX delay lines (heap = D2 SRAM) once.
+void dsp_chain_init(float fs);
 
-// Bypass make-up gain, 0..8, 1.0 = true unity. See byp_level in the Preset struct.
-void  dsp_chain_set_byp_level(float g);
-float dsp_chain_byp_level(void);
-void  dsp_chain_set_comp_auto(bool on);   // comp auto-makeup (1/avg-GR) for unity gain staging
-bool  dsp_chain_comp_auto(void);
+// Process one mono block of channel `ch` in place through its kind's enabled stages.
+void dsp_chain_process(int ch, float *buf, int n);
 
-// Process one mono block of n samples in place through all enabled stages.
-void dsp_chain_process(float *buf, int n);
+// Channel's current kind (from the last preset loaded into it). CH_A is always KIND_INST; CH_B starts OFF.
+int  dsp_chain_kind(int ch);
 
-// Effective IR state for the host loop: true only if the IR stage is enabled AND
-// global bypass is off. The actual convolution runs cross-core in es8388_test.cpp.
-bool dsp_chain_ir_enabled(void);
+// Bypass make-up gain per channel, 0..8, 1.0 = true unity (preset key byp.level).
+void  dsp_chain_set_byp_level(int ch, float g);
+float dsp_chain_byp_level(int ch);
+void  dsp_chain_set_comp_auto(int ch, bool on);   // comp auto-makeup (1/avg-GR) -- preset key comp.auto
+bool  dsp_chain_comp_auto(int ch);
 
-// Set the IR (convolution) stage enable directly. The host calls this from its IR
-// selection logic — convolution is off when the "none" IR is selected.
-void dsp_chain_set_ir_enabled(bool on);
+// IR gate for the host's convolver of channel `ch`: true only if the channel is INST, its IR flag is on
+// AND global bypass is off. The convolution itself runs in main.cpp.
+bool dsp_chain_ir_enabled(int ch);
+void dsp_chain_set_ir_enabled(int ch, bool on);   // raw flag (host: "none" IR -> off)
+bool dsp_chain_ir_on(int ch);                     // raw flag, ignores bypass/kind
 
-// Raw IR-stage enable flag (ignores global bypass) — for reporting the toggle state.
-bool dsp_chain_ir_on(void);
+// Input gain the host applies BEFORE the IR. 1.0 when the in stage is off or bypassed (a ref preset
+// keeps its in.level even in bypass -- a measurement must not change level with the stomp).
+float dsp_chain_in_gain(int ch);
 
-// Peak compressor gain reduction in dB (<= 0) since the last call; resets each call.
-// For a live "GR meter" while dialing the comp threshold. 0 dB = not compressing.
-float dsp_chain_comp_gr_db(void);
+// Comp meters per channel (read-and-reset peak hold). OLED copy and an independent host (studio) copy.
+float dsp_chain_comp_gr_db(int ch);
+float dsp_chain_comp_in_db(int ch);
+float dsp_chain_comp_gr_db_host(int ch);
+float dsp_chain_comp_gr_peek(int ch);       // OLED copy, raw linear, NOT reset (debug)
+float dsp_chain_comp_in_db_host(int ch);
 
-// Peak input level to the comp in dBFS since the last call; resets each call. Set
-// comp.thresh relative to this to know where the stage actually engages.
-float dsp_chain_comp_in_db(void);
-
-// Host (studio-CDC) copies of the two comp meters — independent read-and-reset peak-hold so a
-// periodic `cgr` poll from the Mac never races the OLED home GR meter. Same units as above.
-float dsp_chain_comp_gr_db_host(void);
-float dsp_chain_comp_in_db_host(void);
-
-// Input-trim gain to apply BEFORE the IR (the `in` stage runs pre-IR now; in_process is a no-op). 1.0 when
-// the stage is off or under global bypass.
-float dsp_chain_in_gain(void);
-
-// --- Presets: named bundles of (IR ref + every stage's params/enables) ----------
-// A preset is plain data so it can come from the built-in table OR be parsed from
-// an SD card (see audio/tt_store) and installed at runtime. `ir` names the impulse
-// response: a built-in name ("tanglewood"/"garrison") or a WAV filename on the card
-// ("mycab.wav"); NULL/"" means "keep the current IR". The host (main.cpp) resolves
-// the string to an actual convolver IR.
+// --- Presets ----------------------------------------------------------------------------------------
+// Plain data, from the built-in table or parsed from the SD card (audio/tt_store). `ir` names the IR
+// (a WAV filename on the card), NULL = none. Only `inst` presets use it.
 typedef struct {
     const char *name;
-    const char *ir;                       // IR name/filename, or "none"/NULL = dry (no IR,
-                                          // convolution off — the host selects the "none" IR)
+    const char *ir;                       // IR filename, or NULL = dry (no convolution)
     bool  in_on, eq_on, comp_on, out_on;
     float in_level;
     float lo_f, lo_g, mid_f, mid_g, mid_q, hi_f, hi_g;
     float thr, ratio, att, rel, mkup;
     float out_level;
-    int   pga;                            // ES8388 input PGA gain in dB (0..24, 3 dB steps); <0 = leave PGA
-                                          // unchanged on load. Passive K&K wants ~12; active Garrison ~6.
-                                          // ⚠ IGNORED on the Daisy: the TAC5242 has no software gain.
-    float byp_level;                      // ⚠ DAISY ADDITION (2026-09-07): gain applied ONLY in bypass,
-                                          // 0..8. <=0 = unity. Exists so the A/B is LEVEL-MATCHED:
-                                          // bypass is the raw input, while an engaged preset can be
-                                          // ~+10 dB louder (tanglewood-slide's compressor alone makes
-                                          // up 16 dB). A loudness difference invalidates an ear A/B --
-                                          // louder just reads as "better" -- so this lifts the DRY
-                                          // path to meet the wet one instead of turning the preset down.
-                                          // ⚠ SET IT TO 1.0 (or omit) FOR ANY MEASUREMENT. It is a
-                                          // listening aid; with it engaged a "bypass" reading is no
-                                          // longer the front end alone.
-    float bk_level;                       // ⚠ DAISY ADDITION (2026-09-06): backing-track level, 0..2.
-                                          // <0 = leave the current level alone. Parsed from "bk.level"
-                                          // in presets.txt. The Pico's parser ignores the key, so the
-                                          // SD card stays readable by both pedals -- but this struct and
-                                          // tt_store.cpp have now DIVERGED from the RP2350 copies. Port
-                                          // the same change back if the two are to stay identical.
-    float dry_mix;                        // ⚠ DAISY ADDITION (2026-09-25): high-passed DRY piezo blended
-                                          // back onto the wet IR, 0..1, from "ir.dry". <0 = leave unchanged.
-                                          // The body IR kills the piezo quack AND the pick-on-string clack
-                                          // with it; a little dry (HP'd ~2.5 kHz so the quack stays out)
-                                          // returns the pick attack. 0 = pure IR. Only acts when an IR is
-                                          // loaded (blended in main.cpp's callback, not a dsp_chain stage).
-    // ⚠ DAISY ADDITION (2026-10-17): Neve-style transformer saturation stage (xfmr), post-EQ/pre-comp.
-    // Adds low-order harmonics weighted to the low/low-mids for "1073 thickness" -- body and warmth,
-    // not top-end. Default OFF (xfmr_on=false) and mix 0 (neutral), so every existing preset is
-    // unchanged. Parsed from "xfmr.on" and "xfmr: [drive_dB, tilt_dB, bias, hf_freq, hf_gain_dB, mix]".
-    // Built-in literals zero-init these (off/neutral). ⚠ Pico parser ignores the keys -- same fork
-    // discipline as dry_mix/bk.level; the card stays cross-readable.
-    bool  xfmr_on;
+    int   pga;                            // legacy ES8388 PGA (Pico). ⚠ IGNORED on the Daisy (TAC5242).
+    float byp_level;                      // gain in BYPASS only, 0..8, <=0 = unity -- level-matches the A/B.
+                                          // ⚠ Set 1.0 (or omit) for any measurement.
+    float bk_level;                       // backing-track level 0..2, <=0 = leave unchanged (CH A presets)
+    float dry_mix;                        // HP'd dry blended onto the wet IR, 0..1, <0 = leave unchanged
+    bool  xfmr_on;                        // Neve-style transformer stage (inst)
     float xf_drive, xf_tilt, xf_bias, xf_hf_f, xf_hf_g, xf_mix;
-    // ⚠ DAISY ADDITION (2026-11-15): unity gain staging opt-in. ir_norm normalises the IR to 0 dB in-band on
-    // load; comp_auto switches the comp to auto-makeup (1/avg-GR, net-unity, ignoring the fixed mkup). Both
-    // default 0 (off) so other presets are unchanged. Pico parser ignores "ir.norm"/"comp.auto".
-    int   ir_norm, comp_auto;
+    int   ir_norm, comp_auto;             // unity gain staging opt-ins
+    // ⚠ 2026-12-07 CH B additions.
+    int   kind;                           // tt_kind_t; absent = inst
+    int   phantom;                        // 48 V for voice/ref presets: 1 on, 0 off. inst forces off.
+    float hp_f, lp_f;                     // eq low-cut / high-cut (Hz); 0 = keep the stage seed (off)
+    bool  chorus_on;
+    float ch_rate, ch_depth, ch_delay, ch_mix;
+    bool  reverb_on;
+    float rv_size, rv_damp, rv_mix;
 } Preset;
 
 int         dsp_chain_preset_count(void);
 const char *dsp_chain_preset_name(int idx);
-const char *dsp_chain_preset_ir(int idx);              // IR ref for preset idx ("" if none)
-int         dsp_chain_preset_pga(int idx);            // ES8388 PGA dB for preset idx (<0 = leave unchanged)
+const char *dsp_chain_preset_ir(int idx);              // "" if none
+int         dsp_chain_preset_kind(int idx);            // tt_kind_t
+const Preset *dsp_chain_preset(int idx);               // NULL out of range
 int         dsp_chain_find_preset(const char *name);   // -1 if not found
-// Apply preset idx (sets every stage's params + enables, marks them dirty).
-// Returns 0 on success, -1 on bad index. The host reads dsp_chain_preset_ir(idx)
-// to switch the convolver IR.
-int         dsp_chain_load_preset(int idx);
+bool        dsp_chain_preset_fits(int ch, int idx);    // can channel `ch` run preset `idx`?
 
-// Replace the active preset list (e.g. parsed from the SD card). `arr` must remain
-// valid for the program's life (static storage). n<=0 restores the built-in table.
+// Apply preset idx to channel ch (sets kind + every stage's params/enables, marks them dirty).
+// Returns 0 on success, -1 bad index, -2 kind not allowed on that channel (voice/ref/off on CH A).
+// The host then resolves dsp_chain_preset_ir(idx) for that channel's convolver.
+int         dsp_chain_load_preset(int ch, int idx);
+// Switch CH B to the `off` kind without a preset (power-on state; no b.preset on the card). No-op on A.
+void        dsp_chain_set_off(int ch);
+
+// Replace the active preset list (e.g. from the SD card). `arr` must stay valid for the program's
+// life. n<=0 restores the built-in table.
 void          dsp_chain_install_presets(const Preset *arr, int n);
-// The built-in "default" preset — a seed for partially-specified SD presets.
-const Preset *dsp_chain_default_preset(void);
+const Preset *dsp_chain_default_preset(void);          // seed for partially-specified SD presets
 
-// Number of stages / accessor — for the future menu to iterate generically.
-int    dsp_chain_stage_count(void);
-Stage *dsp_chain_stage(int i);
+// The ACTIVE stage list of channel ch (depends on its kind) — for the menu, dump and the studio.
+int    dsp_chain_stage_count(int ch);
+Stage *dsp_chain_stage(int ch, int i);
+Stage *dsp_chain_find_stage(int ch, const char *name);   // active stages only; NULL if absent
+Param *dsp_chain_find_param(Stage *s, const char *name);
 
-// Parse + apply one command line (Core 0). Returns true if recognised. Emits a
-// short reply via printf. Recognised forms:
-//   "<stage>.<param> <value>"   set a parameter (clamped to [min,max])
-//   "<stage> on" | "<stage> off"  enable / bypass a stage
-//   "bypass on" | "bypass off"  global EQ+Dynamics passthrough
-//   "dump"                       print every stage + param
-//   "help"                       print usage
+// Parse + apply one CHANNEL-PREFIXED command line. Returns true if recognised (replies via printf):
+//   "a.<stage>.<param> <v>"  set (clamped)       "a.<stage>.<param>"  show
+//   "a.<stage> on|off"       enable / disable    "a.dump"             that channel's stages
+//   "bypass on|off"          global (both)       "dump"               both channels
+//   "help"
 bool dsp_chain_command(const char *line);
 
 #endif // TT_DSP_CHAIN_H

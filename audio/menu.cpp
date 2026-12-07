@@ -10,7 +10,7 @@
 
 #include <stdio.h>
 
-enum { M_STAGES, M_PARAMS, M_EDIT, M_PRESET, M_IR, M_PGA, M_BACKING, M_BKLEVEL, M_LPLEVEL, M_BYPLEVEL, M_IRDRY, M_HPVOL, M_TAKES };
+enum { M_STAGES, M_PARAMS, M_EDIT, M_PRESET, M_IR, M_PGA, M_BACKING, M_BKLEVEL, M_LPLEVEL, M_BYPLEVEL, M_IRDRY, M_HPVOL, M_TAKES, M_PHANTOM };
 
 static int s_mode  = M_STAGES;
 // ⚠ DAISY PORT: the PGA row is REMOVED. The Pico drove the ES8388's input PGA in 3 dB steps; the
@@ -22,7 +22,7 @@ static int s_item  = 0;   // selected item in PARAMS: 0 = "< back", 1 = enable, 
 static int s_pick  = 0;   // selected entry in the PRESET / IR picker
 static bool s_go_home = false;  // set when "< back" clicked at MAIN; consumed by menu_take_home()
 
-#define N_SPECIAL 13      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record,Takes
+#define N_SPECIAL 14      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record,Takes,48V
 #define VIS_ROWS  7       // visible list rows below the title (8 text rows total, row 0 = title)
 
 void menu_init(void) { s_mode = M_STAGES; s_sel = 0; s_stage = 0; s_item = 0; s_pick = 0; s_go_home = false; }
@@ -51,7 +51,7 @@ static void clamp(int *v, int n) { if (*v < 0) *v = 0; if (*v >= n) *v = n - 1; 
 static int params_count(Stage *st) { return 2 + st->n_params; }
 
 bool menu_event(int turn, bool click) {
-    int nstage = dsp_chain_stage_count();
+    int nstage = dsp_chain_stage_count(app_focus());
 
     if (s_mode == M_STAGES) {
         int n_top = N_SPECIAL + nstage;
@@ -77,6 +77,11 @@ bool menu_event(int turn, bool click) {
                 s_mode = M_TAKES;
                 s_pick = tk_active();
                 if (s_pick == 0 && takes_count() > 0) s_pick = 1;
+            }
+            else if (s_sel == 13){                                    // 48 V phantom
+                // ⚠ OFF is immediate (always safe). ON goes through a confirm screen that opens on NO.
+                if (app_phantom_on()) app_phantom_set(false);
+                else { s_mode = M_PHANTOM; s_pick = 0; }
             }
             else                 { s_mode = M_PARAMS; s_stage = s_sel - N_SPECIAL; s_item = 0; }
         }
@@ -113,7 +118,7 @@ bool menu_event(int turn, bool click) {
     if (s_mode == M_BYPLEVEL) {                        // ⚠ Daisy addition: bypass make-up, live.
         // Trim it with the bypass switch under foot until engaged and bypassed match at PLAYING
         // level, then copy the number into the preset's byp.level -- it is not saved to the card.
-        if (turn) dsp_chain_set_byp_level(dsp_chain_byp_level() + 0.05f * turn);
+        if (turn) dsp_chain_set_byp_level(app_focus(), dsp_chain_byp_level(app_focus()) + 0.05f * turn);
         if (click) s_mode = M_STAGES;
         return turn || click;
     }
@@ -123,6 +128,11 @@ bool menu_event(int turn, bool click) {
         // ir.dry -- not saved to the card. Only audible with an IR loaded.
         if (turn) app_ir_dry_set(app_ir_dry() + 0.05f * turn);
         if (click) s_mode = M_STAGES;
+        return turn || click;
+    }
+    if (s_mode == M_PHANTOM) {                         // confirm 48 V ON: 0 = NO (default), 1 = YES
+        if (turn) { s_pick += turn; clamp(&s_pick, 2); }
+        if (click) { if (s_pick == 1) app_phantom_set(true); s_mode = M_STAGES; }
         return turn || click;
     }
     if (s_mode == M_HPVOL) {                           // ⚠ Daisy addition: live headphone monitor volume
@@ -164,7 +174,7 @@ bool menu_event(int turn, bool click) {
         return turn || click;
     }
 
-    Stage *st = dsp_chain_stage(s_stage);
+    Stage *st = dsp_chain_stage(app_focus(), s_stage);
     if (!st) { s_mode = M_STAGES; return true; }
 
     if (s_mode == M_PARAMS) {
@@ -224,8 +234,13 @@ void menu_render(void) {
     char line[24];
 
     if (s_mode == M_STAGES) {
-        oled_text(0, 0, "-- MAIN --");
-        int n_top = N_SPECIAL + dsp_chain_stage_count();
+        {   // ⚠ The title names the FOCUSED channel + its kind: every row below edits that channel.
+            char t[24];
+            snprintf(t, sizeof t, "-- MAIN %c %s --", app_focus() == CH_B ? 'B' : 'A',
+                     dsp_chain_kind_name(dsp_chain_kind(app_focus())));
+            oled_text(0, 0, t);
+        }
+        int n_top = N_SPECIAL + dsp_chain_stage_count(app_focus());
         int top = scroll_top(s_sel, n_top, VIS_ROWS);
         for (int i = 0; i < VIS_ROWS && top + i < n_top; i++) {
             int it = top + i;
@@ -235,7 +250,7 @@ void menu_render(void) {
             else if (it == 3) snprintf(line, sizeof line, "BK:%s",   bk_name(bk_active()));
             else if (it == 4) snprintf(line, sizeof line, "BK level  %.2f", (double)backing_level());
             else if (it == 5) snprintf(line, sizeof line, "LP level  %.2f", (double)looper_level());
-            else if (it == 6) snprintf(line, sizeof line, "BYP level %.2f", (double)dsp_chain_byp_level());
+            else if (it == 6) snprintf(line, sizeof line, "BYP level %.2f", (double)dsp_chain_byp_level(app_focus()));
             else if (it == 7) snprintf(line, sizeof line, "IR dry    %.2f", (double)app_ir_dry());
             else if (it == 8) snprintf(line, sizeof line, "Meters    %s", app_gr_enabled() ? "on" : "off");
             else if (it == 9) snprintf(line, sizeof line, "I2C     %4dk", app_i2c_khz());
@@ -249,8 +264,12 @@ void menu_render(void) {
                 if (p >= 0) snprintf(line, sizeof line, "Takes     >%04d", takes_number(p));
                 else        snprintf(line, sizeof line, "Takes");
             }
+            else if (it == 13) {
+                snprintf(line, sizeof line, "48V       %s", app_phantom_on() ? "ON"
+                                                          : app_phantom_wanted() ? "off (arm?)" : "off");
+            }
             else {
-                Stage *st = dsp_chain_stage(it - N_SPECIAL);
+                Stage *st = dsp_chain_stage(app_focus(), it - N_SPECIAL);
                 // value column at char 10, aligned with the "Meters    <on/off>" row above
                 snprintf(line, sizeof line, "%-8s  %s", st->name, st->enabled ? "on" : "off");
             }
@@ -272,7 +291,7 @@ void menu_render(void) {
         oled_text(0, 50, "turn to set, click ok");
     } else if (s_mode == M_BYPLEVEL) {
         oled_text(0, 0, "-- BYPASS LEVEL --");
-        snprintf(line, sizeof line, "%.2f  (1.00 unity)", (double)dsp_chain_byp_level());
+        snprintf(line, sizeof line, "%.2f  (1.00 unity)", (double)dsp_chain_byp_level(app_focus()));
         oled_text(0, 26, line);
         oled_text(0, 42, "stomp bypass to A/B");
         oled_text(0, 50, "turn to set, click ok");
@@ -282,6 +301,15 @@ void menu_render(void) {
         oled_text(0, 26, line);
         oled_text(0, 42, "adds pick attack");
         oled_text(0, 50, "turn to set, click ok");
+    } else if (s_mode == M_PHANTOM) {
+        // ⚠ Words, not just a highlight: the choice must read correctly at a glance (colour-blind builder,
+        // and a wrong YES can damage a ribbon mic). Opens on NO.
+        oled_text(0, 0, "-- 48V PHANTOM ON? --");
+        oled_text(0, 12, "condenser mic ONLY");
+        oled_text(0, 20, "NO dynamic / ribbon");
+        oled_text(0, 28, "on the XLR!");
+        if (s_pick == 0) { oled_text_inv(0, 44, "> NO, keep off"); oled_text(0, 52, "  YES, 48V on"); }
+        else             { oled_text(0, 44, "  NO, keep off");     oled_text_inv(0, 52, "> YES, 48V on"); }
     } else if (s_mode == M_HPVOL) {
         oled_text(0, 0, "-- HP VOLUME --");
         snprintf(line, sizeof line, "%2d / 63", app_hp_vol());
@@ -316,8 +344,14 @@ void menu_render(void) {
         oled_text(0, 26, line);
         oled_text(0, 42, "12=opamp 18=jfet");
         oled_text(0, 56, "turn=adj click=ok");
+    } else if ((s_mode == M_PARAMS || s_mode == M_EDIT) && !dsp_chain_stage(app_focus(), s_stage)) {
+        // The focused channel's kind changed under us (preset load / focus toggle) and this stage is
+        // gone from its list -- fall back to MAIN rather than dereference NULL.
+        s_mode = M_STAGES;
+        oled_text(0, 0, "-- stage gone --");
+        oled_text(0, 26, "click to continue");
     } else if (s_mode == M_PARAMS) {
-        Stage *st = dsp_chain_stage(s_stage);
+        Stage *st = dsp_chain_stage(app_focus(), s_stage);
         snprintf(line, sizeof line, "-- %s --", st->name);
         oled_text(0, 0, line);
         int nit = params_count(st);
@@ -333,7 +367,7 @@ void menu_render(void) {
             row(i, s_item - top, line);
         }
     } else { // M_EDIT
-        Stage *st = dsp_chain_stage(s_stage);
+        Stage *st = dsp_chain_stage(app_focus(), s_stage);
         Param *p  = &st->params[s_item - 2];
         snprintf(line, sizeof line, "%s.%s", st->name, p->name);
         oled_text(0, 0, line);

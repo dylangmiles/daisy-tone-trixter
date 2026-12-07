@@ -7,11 +7,13 @@
 #   type:      song (default) — a preset + optional backing track
 #              looping        — a looper session (⚠ firmware pending: until the
 #                               looper lands this loads as a plain preset song)
-#   preset:    OPTIONAL OVERRIDE, normally absent. The preset belongs to the GUITAR: set it
-#              once after plugging in (encoder, or config boot_preset), and every song plays
+#   a.preset:  CH A OVERRIDE, normally absent. The preset belongs to the GUITAR: set it
+#              once after plugging in (encoder, or config a.preset), and every song plays
 #              through it. Only name a preset here when a song genuinely needs a different
 #              sound from the rest of the set -- otherwise you end up with a set list per
-#              guitar. (Decided 2026-09-18.)
+#              guitar. (Decided 2026-09-18.)  ⚠ Was `preset:` until 2026-12-07 (now ignored).
+#   b.preset:  CH B override -- e.g. b.preset: busk-vox on a song you sing, so picking the song
+#              switches CH B to voice by itself (and stomp-plank back on an instrumental).
 #   backing:   a file in /tonetrix/backing (with or without .wav), or none
 #   bpm:       optional. looping: locks the tempo (click / count-in, first pass
 #              snaps to whole bars); absent = free, detected from the first pass

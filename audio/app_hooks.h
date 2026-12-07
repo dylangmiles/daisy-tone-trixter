@@ -8,7 +8,17 @@
 extern "C" {
 #endif
 
-// Presets (forward to dsp_chain, plus the cross-core IR switch the preset implies).
+// ⚠ CHANNEL FOCUS (2026-12-07). The encoder + menu edit ONE channel at a time: CH_A or CH_B
+// (dsp_chain.h). Double-click on home toggles it. Every preset / IR / IR-dry / BYP / stage row below is
+// for the focused channel; the preset list is filtered to the presets that channel can run.
+int         app_focus(void);
+
+// 48 V phantom. ⚠ A preset only ever turns it OFF; ON needs the confirmed menu row (or `phantom on`).
+bool        app_phantom_on(void);
+bool        app_phantom_wanted(void);     // CH B's preset asks for it
+void        app_phantom_set(bool on);
+
+// Presets of the FOCUSED channel (index = position in its filtered list).
 int         app_preset_count(void);
 const char *app_preset_name(int i);
 int         app_preset_current(void);     // index of the last-loaded preset

@@ -37,6 +37,7 @@ extern "C" {
 extern const Diskio_drvTypeDef tt_sd_driver;
 }
 #include "TwoStageFFTConvolver.h"
+#include <errno.h>
 
 #include <cstdio>
 #include <cmath>
@@ -119,7 +120,44 @@ static bool g_board_ok = false, g_i2c_ok = false, g_sd_ok = false;
 //
 // ⚠ The IR is NOT embedded. It lives on the SD card and is loaded when a preset asks for one, so
 // nothing here costs flash until it is actually wanted.
-static fftconvolver::TwoStageFFTConvolver g_convolver;
+//
+// ⚠ PER CHANNEL since 2026-12-07 (CH B chain). Each channel has its own convolver + IR state; CH B uses
+// it only when its preset is kind `inst` (the stomp box). Convolver memory comes from the heap (D2 SRAM).
+// ⚠ BOUNDED HEAP (2026-12-07). The heap starts at `end` = RAM_D2 (0x30008000, linker script) and
+// libnosys's _sbrk has NO limit check -- an overrun walked silently off the end of D2 SRAM. With CH B the
+// heap now holds two convolvers (~70 KB each at 4096 taps) + the CH B reverb/chorus (~61 KB), so it is
+// bounded here: an overrun makes malloc fail (convolver init reports it / the watchdog recovers) instead
+// of corrupting memory. `dump` prints the high-water mark.
+static constexpr uintptr_t kHeapLimit = 0x30048000u;   // end of RAM_D2 (256 KB)
+static char*               g_heap_top = nullptr;
+extern "C" void* _sbrk(ptrdiff_t incr)
+{
+    extern char end;
+    if(!g_heap_top)
+        g_heap_top = &end;
+    if((uintptr_t)(g_heap_top + incr) > kHeapLimit)
+    {
+        errno = ENOMEM;
+        return (void*)-1;
+    }
+    char* prev = g_heap_top;
+    g_heap_top += incr;
+    return prev;
+}
+static uint32_t HeapUsed(void) { extern char end; return g_heap_top ? (uint32_t)(g_heap_top - &end) : 0u; }
+
+struct ChanIr
+{
+    fftconvolver::TwoStageFFTConvolver conv;
+    volatile bool  active       = false;    // false until an IR is loaded -- the callback's gate
+    int            len          = 0;        // taps loaded
+    char           name[64]     = "none";   // full IR path
+    volatile float dry          = 0.f;      // HP'd dry blend onto the wet IR, 0..1 (preset ir.dry)
+    Biquad         dry_hp;                  // 2.5 kHz high-pass for that blend
+    bool           norm         = false;    // preset ir.norm: normalise to 0 dB in-band on load
+    float          norm_applied = 1.0f;     // the scale the last load applied
+};
+static ChanIr g_irc[TT_N_CH];
 
 // ---- SD card: presets and IRs ---------------------------------------------------------------
 //
@@ -133,13 +171,10 @@ static int   g_preset_count   = 0;
 // ⚠ 4096 taps of scratch, matching the Pico's SD_IR_MAX_TAPS. The convolver COPIES the IR in, so
 // this buffer is only needed during load -- but it stays static because 16 KB on the stack would
 // overflow it.
+// ⚠ Per channel, in SDRAM (2026-12-07): was one 16 KB buffer in DTCM. It also keeps each channel's raw
+// taps for `a.irtaps` / `b.irtaps` (the studio overlay) -- read only in the foreground, so SDRAM is fine.
 static constexpr int kIrMaxTaps = 4096;
-static float         g_ir_buf[kIrMaxTaps];
-static int           g_ir_len  = 0;
-static char          g_ir_name[64] = "none";   // ⚠ must hold the full IR path (path[64] in LoadIr);
-                                                // was [24] and silently truncated "/tonetrix/ir/
-                                                // tanglewood-std.wav" to "/tonetrix/ir/tanglewood" in the
-                                                // dump, which read as the WRONG IR being loaded (it was not)
+static float         g_ir_taps[TT_N_CH][kIrMaxTaps] __attribute__((section(".sdram_bss")));
 
 // Scanned /tonetrix/ir/ for the menu IR picker (added 2026-10-18 -- was a stub that only ever listed
 // the current preset's IR). The menu list is: index 0 = synthetic "none" (dry), indices 1..count =
@@ -154,7 +189,12 @@ static int  g_ir_file_count = 0;
 // now bitten three times (block size, the SD check, and the SD result itself) -- so the rule is:
 // every check records its verdict here, and PrintFullReport() shows it.
 static char g_sd_status[64] = "not attempted";
-static int  g_preset_idx = 0;
+// Current preset of each channel (index into the shared preset list). CH B starts on none (-1) until a
+// preset is loaded into it -- an unloaded CH B is an `inst` chain with default params, i.e. dry.
+static int  g_preset_idx[TT_N_CH] = {0, -1};
+
+// ⚠ CHANNEL FOCUS -- which channel the encoder + menu are editing. Double-click on home toggles it.
+static int  g_focus = CH_A;
 
 // ⚠ libDaisy's Encoder owns A/B/SW and does the quadrature decoding. The raw-GPIO monitoring that
 // proved those joints during bring-up has served its purpose -- keeping both would fight over the
@@ -231,6 +271,15 @@ static bool          g_in_menu  = false;
 // value, playing a few bars to judge it, then reaching back for the knob takes longer than that.
 static constexpr uint32_t kMenuIdleMs = 60000;
 static uint32_t           g_menu_at   = 0;
+
+// ⚠ DOUBLE-CLICK ON HOME = TOGGLE CHANNEL FOCUS A <-> B (2026-12-07), with NO added latency. The first
+// click opens the menu at once, as always; a second click within kDblClickMs, with no turn in between,
+// closes it again and flips the focus. That second click would have landed on "< back" (the menu opens
+// there) and gone home anyway, so the gesture costs nothing and steals nothing. (The 300 ms deferral
+// that ruled double-click out for the stats screen -- see kStatsHoldMs -- does not arise.)
+static constexpr uint32_t kDblClickMs     = 350;
+static uint32_t           g_menu_opened_at = 0;
+static bool               g_menu_turned    = false;
 
 // ⚠ QUICK VOLUME (2026-12-06): headphone + backing level straight from the knob, no menu.
 // PRESS AND TURN on the home/song screens = HP volume, and a full-screen overlay opens. While it is
@@ -406,6 +455,7 @@ static int32_t EncoderPoll()
 // still for kPresetSettleMs. Spin freely, and it commits where you stop.
 static constexpr uint32_t kPresetSettleMs = 400;
 static int      g_preset_pending = -1;      // -1 = nothing waiting
+static int      g_preset_pending_ch = CH_A; // the channel the pending preset is for (focus at the turn)
 static uint32_t g_preset_moved_at = 0;
 
 // ⚠ The encoder is polled from the AUDIO CALLBACK, at a rock-steady 750 Hz.
@@ -432,8 +482,10 @@ static volatile int32_t g_enc_delta = 0;
 // (only PWMHandle touches TIM3/4/5) and costs a handful of GPIO reads per tick.
 static TimerHandle g_enc_tim;
 
+static void StallCheckTick(void);
 static void EncTick(void*)
 {
+    StallCheckTick();
     int32_t d = EncoderPoll();
     if(d != 0)
     {
@@ -650,7 +702,6 @@ static void TunerAccept(const TunerResult& r, uint32_t now)
 // low-latency path costs exactly one block.
 static constexpr size_t kIrHeadBlock = 64;
 static constexpr size_t kIrTailBlock = 512;
-static volatile bool                      g_ir_active = false;   // false until an IR is loaded
 
 static constexpr size_t kBlock    = 64;   // FFT convolution wants a real block; 64 = 1.33 ms @ 48k
 static constexpr size_t kWorkMax = 256;  // libDaisy's ceiling (kAudioMaxBufferSize/4). Sized to the
@@ -686,14 +737,13 @@ static volatile float   g_live_level  = 1.f;   // live piezo gain into the chain
 static volatile float   g_reamp_level = 0.f;   // USB reamp inject gain (0 = off, normal play)
 static float            g_reamp_buf[kWorkMax]; // per-block reamp samples pulled from the OUT ring (DTCM)
 static float            g_usb_dry[kWorkMax] __attribute__((section(".sdram_bss"))); // USB ch3 DRY = chain input
-static float            g_chb[kWorkMax] __attribute__((section(".sdram_bss"))); // CH B after input gain (= in[1]*g_ch2_gain): USB ch4/5 + ch2 meter + ch2mon. In SDRAM like the other USB-capture buffers (keeps DTCM headroom for the stack)
+static float            g_chb[kWorkMax] __attribute__((section(".sdram_bss"))); // CH B DRY, raw in[1]: USB ch4 + the b meter. SDRAM like the other USB-capture buffers (keeps DTCM headroom for the stack)
+static float            g_wb[kWorkMax];         // CH B WORK buffer: in -> [IR] -> chain -> out = CH B WET (USB ch5, summed into MAIN at unity)
 
 // ⚠ DRY-BLEND on the IR (2026-09-25). The body IR is 100% wet and kills the pick-on-string CLACK
-// along with the piezo quack. g_ir_dry (0..1, from the preset's ir.dry or the menu) mixes a
-// HIGH-PASSED slice of the dry piezo back onto the wet signal: the HP corner (~2.5 kHz) lets the
-// pick attack through while keeping the nasal quack (1..3 kHz) out. Only used when an IR is active.
-static volatile float   g_ir_dry = 0.f;
-static Biquad           g_dry_hp;                 // 2.5 kHz high-pass on the dry blend
+// along with the piezo quack. ChanIr::dry (0..1, from the preset's ir.dry or the menu) mixes a
+// HIGH-PASSED slice of the dry signal back onto the wet: the HP corner (~2.5 kHz) lets the pick attack
+// through while keeping the nasal quack (1..3 kHz) out. Only used when an IR is active.
 
 // What the callback ACTUALLY receives, surfaced in the repeating summary line. ⚠ The boot report is
 // routinely lost to USB CDC enumeration, so a number that only prints at boot is a number nobody
@@ -704,13 +754,33 @@ static volatile uint32_t g_cb_count = 0;
 static volatile float    g_peak  = 0.f;   // peak |sample| since the display last read it
 static volatile uint32_t g_clips     = 0;
 static volatile bool     g_clip_recent = false;   // sticky until the splash shows it
+// CH B's own copies (2026-12-07): the home meters follow the FOCUSED channel, so B needs a peak-hold
+// and a sticky clip of its own. Raw in[1] -- clipping happens in the ADC, before any level control.
+static volatile float    g_b_pk_hold      = 0.f;  // read-and-reset by the home screen
+static volatile uint32_t g_b_clips        = 0;
+static volatile bool     g_b_clip_recent  = false;
 
-// CH B / XLR bring-up — touched in the callback, so declared up here (the phantom GPIO + its command
-// live further down near the HP amp). g_ch2_mon sums raw AIN2 (in[1]) into the output to hear CH2;
-// g_ch2_peak is its input-level envelope for the `ch2` readout. See `phantom`/`ch2`/`ch2mon`.
-static volatile float    g_ch2_mon  = 0.f;   // CH2(AIN2) → output monitor gain, 0 = off
-static volatile float    g_ch2_gain = 1.f;   // CH B INPUT gain — scales in[1] into USB ch4/5 + the meter (`ch2gain`)
-static volatile float    g_ch2_peak = 0.f;   // CH2 input peak envelope (post-gain, matches what USB records)
+// ⚠ CH B LEVELS (2026-12-07, builder): no board strip any more. b.trim / b.mix (ex ch2gain / ch2mon) were
+// DROPPED -- CH B is in.level -> chain -> out.level -> MAIN at unity, exactly like CH A, so every level
+// lives in the preset and travels with the mic. An unused CH B is the `off` kind (power-on default).
+static volatile float    g_b_peak = 0.f;   // CH B raw input peak envelope (= what USB ch4 records)
+
+// One channel's IR stage, in place on `buf`: convolve (+ the HP'd dry blend) when the channel has an IR
+// loaded AND its chain allows it (inst kind, not bypassed). Callback only.
+static inline void ChanIrProcess(int ch, float* buf, size_t size)
+{
+    ChanIr& c = g_irc[ch];
+    if(!c.active || !dsp_chain_ir_enabled(ch))
+        return;
+    c.conv.process(buf, g_conv, size);              // ⚠ NOT in-place -- see g_conv
+    const float dry = c.dry;                        // one volatile read; the dry signal is still in buf
+    if(dry > 0.f)
+        for(size_t i = 0; i < size; i++)
+            buf[i] = g_conv[i] + dry * biquad_process(&c.dry_hp, buf[i]);
+    else
+        for(size_t i = 0; i < size; i++)
+            buf[i] = g_conv[i];
+}
 
 static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, size_t size)
 {
@@ -751,16 +821,22 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
             g_clips++;
             g_clip_recent = true;
         }
-        g_chb[i] = in[1][i] * g_ch2_gain;       // CH B input gain, applied once; reused by USB/meter/ch2mon
-        float a2 = fabsf(g_chb[i]);             // CH2 peak (post-gain) -- cheap, always on (no CH2 chain yet)
+        g_chb[i] = in[1][i];                    // CH B DRY, raw (USB ch4 + meter) -- like CH A's dry
+        float a2 = fabsf(g_chb[i]);             // CH B peak -- cheap, always on
         if(a2 > ch2pk)
             ch2pk = a2;
+        if(a2 >= 0.99f)
+        {
+            g_b_clips++;
+            g_b_clip_recent = true;
+        }
         // chain input = live piezo * live_level + USB reamp * reamp_level (unchanged = in[0] when off)
         g_work[i] = reamp_on ? (in[0][i] * live_g + g_reamp_buf[i] * reamp_g) : in[0][i];
     }
     // CH2 input level envelope (fast attack / slow release, same shape as g_in_env) for the `ch2` readout.
-    if(ch2pk > g_ch2_peak) g_ch2_peak = ch2pk;
-    else                   g_ch2_peak += (ch2pk - g_ch2_peak) * 0.002f;
+    if(ch2pk > g_b_pk_hold) g_b_pk_hold = ch2pk;
+    if(ch2pk > g_b_peak) g_b_peak = ch2pk;
+    else                 g_b_peak += (ch2pk - g_b_peak) * 0.002f;
     // ⚠ USB ch3 DRY = the CHAIN INPUT (post reamp-mix), not the raw ADC. In normal play the chain input
     // IS in[0] (unchanged), but during a USB reamp this makes DRY show the REAMP SOURCE the chain is
     // processing — so the studio's DRY trace and the DRY↔WET transfer stay meaningful while reamping
@@ -794,24 +870,13 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // the studio panel shows `in` first. The IR is LINEAR, so trim-before-IR is tonally identical to the old
     // trim-after (in_process is a no-op now; the gain comes back via dsp_chain_in_gain, which returns 1.0
     // under bypass/off so bypass stays true unity). g_usb_dry (ch3) is captured upstream = raw, unaffected.
-    const float in_g = dsp_chain_in_gain();
+    const float in_g = dsp_chain_in_gain(CH_A);
     if(in_g != 1.0f)
         for(size_t i = 0; i < size; i++) g_work[i] *= in_g;
 
     // Then the IR, then the chain -- same order as the Pico build.
-    if(g_ir_active && dsp_chain_ir_enabled())
-    {
-        g_convolver.process(g_work, g_conv, size);      // ⚠ NOT in-place -- see g_conv
-        const float dry = g_ir_dry;                     // one volatile read; the dry piezo is still in g_work
-        if(dry > 0.f)
-            for(size_t i = 0; i < size; i++)
-                g_work[i] = g_conv[i] + dry * biquad_process(&g_dry_hp, g_work[i]);
-        else
-            for(size_t i = 0; i < size; i++)
-                g_work[i] = g_conv[i];
-    }
-
-    dsp_chain_process(g_work, (int)size);   // EQ -> Dynamics -> Output level (all off when bypassed)
+    ChanIrProcess(CH_A, g_work, size);
+    dsp_chain_process(CH_A, g_work, (int)size);   // eq -> xfmr -> comp -> out (all off when bypassed)
 
     // ⚠ WET tap for USB ch 4 (CH A wet): the processed guitar ALONE, captured here because the next
     // two lines (looper, backing) fold their own audio into g_work. Cheap and only when recording.
@@ -829,6 +894,27 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     }
     g_lvl_n += size;
 
+    // ⚠ CH B CHAIN (2026-12-07): in -> [IR, inst only] -> its kind's stages -> out, summed into MAIN at
+    // unity -- BEFORE the looper, so a loop layer captures the stomp box / vocal too (it is part of what
+    // the player heard). `ref` (IR-training mic) is processed for USB but NEVER summed: a room mic into
+    // the amp is a feedback loop. `off` (power-on) is skipped entirely -- an empty XLR is ~+30 dB of
+    // preamp hiss, and an unused second convolver costs nothing. A ref only runs while USB records.
+    {
+        const int bkind = dsp_chain_kind(CH_B);
+        const bool bmain = (bkind == KIND_INST || bkind == KIND_VOICE);
+        if(bmain || (bkind == KIND_REF && usb_rec))
+        {
+            const float bin_g = dsp_chain_in_gain(CH_B);
+            for(size_t i = 0; i < size; i++) g_wb[i] = g_chb[i] * bin_g;
+            ChanIrProcess(CH_B, g_wb, size);
+            dsp_chain_process(CH_B, g_wb, (int)size);
+            if(bmain)
+                for(size_t i = 0; i < size; i++) g_work[i] += g_wb[i];
+        }
+        else if(usb_rec)
+            for(size_t i = 0; i < size; i++) g_wb[i] = 0.f;    // off: USB ch5 = silence, not a stale block
+    }
+
     // ⚠ Looper AFTER the chain, BEFORE the backing: a layer captures the sound the player heard,
     // and the loop is then a bed exactly like a backing track. Cheap when idle (one state read).
     looper_process(g_work, (int)size);
@@ -837,14 +923,6 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // audio and must not be run through the IR, EQ or compressor. Putting the bed through the
     // guitar's processing would be both wrong and a waste of the budget.
     backing_mix(g_work, (int)size);
-
-    // CH B bring-up monitor: fold the RAW CH2 input (AIN2 = in[1]) into the mix so the combo's hi-Z
-    // 1/4" jack OR the INA163 mic-preamp output can be heard/recorded on the main out without a scope.
-    // 0 = off (normal). No DSP on it -- a raw listen tap for validating the analog block. (`ch2mon`.)
-    const float ch2g = g_ch2_mon;
-    if(ch2g > 0.f)
-        for(size_t i = 0; i < size; i++)
-            g_work[i] += g_chb[i] * ch2g;       // post-input-gain CH B
 
     // ⚠ TUNER MUTES THE OUTPUT, backing track included. That is what a tuner pedal does, and it is
     // what makes it usable on stage. Detection is unaffected: the tuner reads the INPUT, upstream of
@@ -872,11 +950,10 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     recorder_push(g_work, size);
 
     // ⚠ USB capture (5-ch): ch1 MAIN (g_work, final mix) · ch2 CH A DRY (g_usb_dry) · ch3 CH A WET
-    // (g_usb_wet, snapshot above) · ch4 CH B DRY (g_chb = in[1] × ch2gain) · ch5 CH B WET (⚠ = g_chb for
-    // now, placeholder until a CH B DSP chain exists — then snapshot its processed output here instead).
-    // No-op unless the host is recording. Lock-free; never blocks.
+    // (g_usb_wet, snapshot above) · ch4 CH B DRY (g_chb = raw in[1]) · ch5 CH B WET (g_wb, its chain
+    // output incl. out.level; a `ref` = dry x in.level; `off` = silence). No-op unless the host is recording. Never blocks.
     if(usb_rec)
-        usb_audio_push(g_work, g_usb_dry, g_usb_wet, g_chb, g_chb, (uint32_t)size);
+        usb_audio_push(g_work, g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
 
     // ⚠ Charged against the block PERIOD, not against wall time: what matters is the fraction of
     // each 1.33 ms slot this callback consumes, because that is what runs out.
@@ -1010,6 +1087,30 @@ static void HpAmpApply(void)
     HpWrite(0x02, g_hp_vol & 0x3F);            // mute bits 7:6 = 0 (unmuted) + 6-bit volume
 }
 
+// ⚠ VERIFIED APPLY (2026-12-07): on one boot the amp silently missed its config -- chain fine, meters
+// moving, headphones dead until `hp on` was re-sent. A write is fire-and-forget, and the amp powers
+// up OFF + muted, so a lost write = silence. Read both registers back and re-apply until they match.
+// true = amp holds what we asked for.
+static bool HpAmpVerify(void)
+{
+    uint8_t r1 = 0xFF, r2 = 0xFF;
+    if(g_i2c_h.ReadDataAtAddress(kHpAmpAddr, 0x01, 1, &r1, 1, 20) != I2CHandle::Result::OK
+       || g_i2c_h.ReadDataAtAddress(kHpAmpAddr, 0x02, 1, &r2, 1, 20) != I2CHandle::Result::OK)
+        return false;
+    return (r1 & 0xF0) == (g_hp_on ? 0xD0 : 0x00) && r2 == (g_hp_vol & 0x3F);
+}
+static bool HpAmpApplyVerified(int tries)
+{
+    for(int i = 0; i < tries; i++)
+    {
+        HpAmpApply();
+        if(HpAmpVerify())
+            return true;
+        System::Delay(10);
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------------------------
 // CH B / XLR bring-up hooks (2026-11-21). The firmware has NO CH2 signal path yet — these are the
 // two things needed to validate the combo input + 48 V phantom on the bench (g_ch2_mon / g_ch2_peak
@@ -1021,6 +1122,26 @@ static void HpAmpApply(void)
 // Both are deliberately dumb/raw: no DSP, no mode machine — just enough to prove the analog block.
 static GPIO           g_phantom_en;            // D26 PH_EN (output; HIGH = phantom on)
 static bool           g_phantom_on  = false;   // default OFF (safety)
+static bool           g_phantom_ready = false; // GPIO initialised (boot); writes before then are latched only
+static bool           g_phantom_want  = false; // CH B's preset asks for 48 V (phantom: on) -- NOT the same as on
+
+// ⚠ PHANTOM NEVER TURNS ON BY ITSELF (builder, 2026-12-07). Cycling presets with a dynamic or ribbon mic
+// plugged in must not be able to put 48 V on it -- and a settle delay is no safeguard. So:
+//   - loading a CH B preset can only turn phantom OFF. A preset with `phantom: on` sets g_phantom_want;
+//   - turning it ON is a deliberate, confirmed action: the menu's 48V row (confirm screen, NO by
+//     default) or the console `phantom on`;
+//   - it STAYS on only across a direct switch to another preset that also wants it (the mic it was
+//     armed for is still the one plugged in). Any non-phantom preset in between drops it.
+//   - boot, return-from-Sync and song picks therefore never energise it.
+// One setter so the GPIO and the state can never disagree.
+static void PhantomSet(bool on)
+{
+    if(on != g_phantom_on)
+        hw.PrintLine("  phantom 48V -> %s", on ? "ON  (condenser only -- NO dynamic/ribbon mic!)" : "off");
+    g_phantom_on = on;
+    if(g_phantom_ready)
+        g_phantom_en.Write(on);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Test 4 — microSD bus, by bit-banged SPI CMD0.
@@ -1225,7 +1346,7 @@ static int FindBackingByName(const char* nm)
     return -1;
 }
 
-static void SelectPreset(int idx);
+static void SelectPreset(int ch, int idx);
 // Crash-instrumentation breadcrumb phases + helpers (defined with the fault/watchdog block below, but
 // used earlier from the preset/IR/card-load path, so declared here).
 enum {
@@ -1236,6 +1357,7 @@ enum {
     PH_CARD_RELOAD = 5,   // full card (re)load on insert
 };
 static inline void CrashPhase(uint32_t p);
+#define CRUMB() (RTC->BKP25R = (uint32_t)__LINE__)   // fine breadcrumb -- see StallCheckTick
 static inline void WatchdogKick(void);
 
 // Make song i current: stop whatever is playing, load its preset, engage the chain. Does NOT start
@@ -1252,16 +1374,25 @@ static void SongPick(int i)
     g_song_idx    = i;
     g_song_msg[0] = 0;
 
-    const char* pr = tt_store_song_preset(i);
-    if(*pr)
+    // a.preset / b.preset overrides (both normally absent for A: the preset belongs to the guitar). A
+    // song you sing names its b.preset, so CH B switches to voice by itself when the song is picked.
+    for(int ch = 0; ch < TT_N_CH; ch++)
     {
+        const char* pr = tt_store_song_preset(ch, i);
+        if(!*pr)
+            continue;
         const int p = FindPresetByName(pr);
         if(p >= 0)
-            SelectPreset(p);
-        else
-            snprintf(g_song_msg, sizeof(g_song_msg), "preset? %s", pr);
+        {
+            if(p != g_preset_idx[ch])
+                SelectPreset(ch, p);
+        }
+        else if(!g_song_msg[0])
+            snprintf(g_song_msg, sizeof(g_song_msg), "%c.preset? %s", dsp_chain_ch_letter(ch), pr);
     }
     g_dsp_bypass = false;
+    if(g_phantom_want && !g_phantom_on && !g_song_msg[0])
+        snprintf(g_song_msg, sizeof(g_song_msg), "48V? arm in menu");   // never auto-on, even in a song
     if(*tt_store_song_backing(i) && FindBackingByName(tt_store_song_backing(i)) < 0 && !g_song_msg[0])
         snprintf(g_song_msg, sizeof(g_song_msg), "backing not found");
     // The looper is per song: stepping to another song discards the loop (session-lifetime, and a
@@ -1360,7 +1491,7 @@ static void OledSong(void)
     if(n > 0)
     {
         oled_text15x(0, 16, tt_store_song_name(g_song_idx));     // 9x16, 14 chars: readable standing
-        snprintf(buf, sizeof(buf), "P %s", g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx) : "-");
+        snprintf(buf, sizeof(buf), "P %s", g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx[CH_A]) : "-");
         oled_text(0, 40, buf);
 
         if(!play || !looping)
@@ -1446,20 +1577,13 @@ static void OledSong(void)
 // CH1 = the CURRENT PRESET's out.level (the "out" stage's "level" param), so a value dialled by knob
 // is exactly what `dump` prints and can be copied into presets.txt. Live only -- not saved, and the
 // next preset load replaces it. NULL if the chain has no out stage (it always does).
-static Param* QuickOutLevel(void)
+// Since 2026-12-07 the B slot is CH B's out.level the same way (b.mix was dropped). NULL when that
+// channel's kind has no out stage (CH B ref / off).
+static Param* QuickOutLevel(int ch)
 {
-    for(int i = 0; i < dsp_chain_stage_count(); i++)
-    {
-        Stage* st = dsp_chain_stage(i);
-        if(st && strcmp(st->name, "out") == 0)
-            for(int j = 0; j < st->n_params; j++)
-                if(strcmp(st->params[j].name, "level") == 0)
-                    return &st->params[j];
-    }
-    return nullptr;
+    return dsp_chain_find_param(dsp_chain_find_stage(ch, "out"), "level");
 }
 
-static constexpr float kCh2MonMax = 4.f;   // matches ch2gain's [0..4]; 1.0 = unity
 
 // QUICK VOLUME: apply `inc` detents to the current target. Same step sizes as the menu rows.
 static void QuickAdjust(int inc)
@@ -1468,28 +1592,18 @@ static void QuickAdjust(int inc)
         app_hp_vol_set(app_hp_vol() + 2 * inc);          // TPA6130A2 word, 2/detent (~2 dB)
     else if(g_quick == QUICK_BK)
         backing_set_level(backing_level() + 0.05f * inc); // clamped 0..2 in the setter
-    else if(g_quick == QUICK_CH1)
+    else if(g_quick == QUICK_CH1 || g_quick == QUICK_CH2)
     {
-        if(Param* p = QuickOutLevel())
+        const int ch = (g_quick == QUICK_CH1) ? CH_A : CH_B;
+        if(Param* p = QuickOutLevel(ch))
         {
             float v = p->value + p->vstep * inc;          // the param's own step + range (0..2, 0.05)
             if(v < p->vmin) v = p->vmin;
             if(v > p->vmax) v = p->vmax;
             p->value = v;
-            for(int i = 0; i < dsp_chain_stage_count(); i++)   // recompute coeffs next block
-            {
-                Stage* st = dsp_chain_stage(i);
-                if(st && strcmp(st->name, "out") == 0)
-                    st->dirty = true;
-            }
+            if(Stage* st = dsp_chain_find_stage(ch, "out"))     // recompute next block
+                st->dirty = true;
         }
-    }
-    else if(g_quick == QUICK_CH2)
-    {
-        float v = g_ch2_mon + 0.05f * inc;
-        if(v < 0.f) v = 0.f;
-        if(v > kCh2MonMax) v = kCh2MonMax;
-        g_ch2_mon = v;
     }
 }
 
@@ -1520,23 +1634,19 @@ static void OledQuick(void)
         if(backing_file_mode())     note = "take: fixed unity";
         else if(!backing_playing()) note = "(nothing playing)";
     }
-    else if(g_quick == QUICK_CH1)
-    {
-        const Param* p = QuickOutLevel();
-        const float  v = p ? p->value : 0.f;
-        title = "CH1 out.level";
-        snprintf(b, sizeof(b), "%.2f", (double)v);
-        frac = (p && p->vmax > 0.f) ? v / p->vmax : 0.f;
-        // ⚠ Bypass is TRUE UNITY -- the out stage is off, so out.level does nothing until engaged.
-        if(g_dsp_bypass) note = "(bypassed: no effect)";
-    }
     else
     {
-        const float v = g_ch2_mon;
-        title = "CH2 level";
-        snprintf(b, sizeof(b), "%.2f", (double)v);
-        frac = v / kCh2MonMax;
-        if(v <= 0.f) note = "(CH2 off)";
+        const int    ch = (g_quick == QUICK_CH1) ? CH_A : CH_B;
+        const Param* p  = QuickOutLevel(ch);
+        const float  v  = p ? p->value : 0.f;
+        title = (ch == CH_A) ? "A out.level" : "B out.level";
+        snprintf(b, sizeof(b), p ? "%.2f" : "--", (double)v);
+        frac = (p && p->vmax > 0.f) ? v / p->vmax : 0.f;
+        const int k = dsp_chain_kind(ch);
+        if(k == KIND_OFF)      note = "(CH B is off)";
+        else if(k == KIND_REF) note = "(ref: never in MAIN)";
+        // ⚠ Bypass is TRUE UNITY -- the out stage is off, so out.level does nothing until engaged.
+        else if(g_dsp_bypass)  note = "(bypassed: no effect)";
     }
     oled_text(0, 0, title);
     oled_text2x(0, 14, b);
@@ -1544,10 +1654,10 @@ static void OledQuick(void)
     if(note)
         oled_text(0, 47, note);
     static const char* const kRow[QUICK_N] = {"",
-                                              "[HP] BK  CH1  CH2",
-                                              " HP [BK] CH1  CH2",
-                                              " HP  BK [CH1] CH2",
-                                              " HP  BK  CH1 [CH2]"};
+                                              "[HP] BK  A  B",
+                                              " HP [BK] A  B",
+                                              " HP  BK [A] B",
+                                              " HP  BK  A [B]"};
     oled_text(0, 56, kRow[g_quick]);
     oled_flush();
 }
@@ -1588,8 +1698,10 @@ static void OledHome(void)
 
     // Show the PENDING preset while the encoder is still moving -- the name must track the knob
     // even though the load has not happened yet, or turning feels dead.
-    const int shown = (g_preset_pending >= 0) ? g_preset_pending : g_preset_idx;
-    snprintf(buf, sizeof(buf), "P  %s%s", g_preset_count > 0 ? dsp_chain_preset_name(shown) : "-",
+    // ⚠ The FOCUSED channel's preset ("A>" / "B>"): a turn changes exactly what this line names.
+    const int shown = (g_preset_pending >= 0) ? g_preset_pending : g_preset_idx[g_focus];
+    snprintf(buf, sizeof(buf), "%c> %s%s", g_focus == CH_B ? 'B' : 'A',
+             (g_preset_count > 0 && shown >= 0) ? dsp_chain_preset_name(shown) : (g_focus == CH_B ? "off" : "-"),
              g_preset_pending >= 0 ? " ..." : "");
     oled_text(0, 16, buf);
 
@@ -1597,12 +1709,17 @@ static void OledHome(void)
     // bare "none" for a preset that names an IR made a failed LOAD look like a preset with no IR
     // (2026-09-06) -- two very different faults that need telling apart.
     {
-        const char* ir = (g_preset_count > 0) ? dsp_chain_preset_ir(shown) : "";
-        if(ir && *ir)
+        // CH B on a voice/ref preset has no IR: show its kind instead, which is what a player needs.
+        const int   fk = (shown >= 0) ? dsp_chain_preset_kind(shown) : dsp_chain_kind(g_focus);
+        const char* ir = (g_preset_count > 0 && shown >= 0) ? dsp_chain_preset_ir(shown) : "";
+        if(fk != KIND_INST)
+            snprintf(buf, sizeof(buf), "%s%s", dsp_chain_kind_name(fk),
+                     g_phantom_on ? "  48V ON" : (g_phantom_want && g_focus == CH_B) ? "  48V? menu" : "");
+        else if(ir && *ir)
         {
             const char* base = strrchr(ir, '/');
             base = base ? base + 1 : ir;
-            snprintf(buf, sizeof(buf), "IR %c%s", g_ir_active ? '*' : '!', base);
+            snprintf(buf, sizeof(buf), "IR %c%s", g_irc[g_focus].active ? '*' : '!', base);
         }
         else
         {
@@ -1622,30 +1739,40 @@ static void OledHome(void)
     }
 
     // --- meters: bar + written value ---------------------------------------------------------
-    float pk = g_peak;
-    g_peak   = 0.f;
+    // ⚠ in + gr follow the FOCUSED channel (2026-12-07) -- the label says which ("inA"/"inB", "grA"/"grB"),
+    // never position alone. `out` is MAIN, the sum of both. Both channels' holds are drained every
+    // repaint so a focus switch never shows a stale peak.
+    const bool fb = (g_focus == CH_B);
+    float pka = g_peak;      g_peak      = 0.f;
+    float pkb = g_b_pk_hold; g_b_pk_hold = 0.f;
+    float pk  = fb ? pkb : pka;
     int   dbfs = (pk > 0.0002f) ? (int)(20.f * log10f(pk)) : -99;
 
     // ⚠ All three labels occupy a 3-char field and every bar starts at the SAME x, so the bars form
     // one column the eye can compare down. Bars starting at different x read as different scales.
-    oled_text(0, 40, "in");
+    oled_text(0, 40, fb ? "inB" : "inA");
     oled_bar(kMeterX, 40, kMeterW, 8, pk);             // linear: matches how a peak FEELS
     snprintf(buf, sizeof(buf), "%4d", dbfs);
     oled_text(84, 40, dbfs > -99 ? buf : "  --");
 
     // ⚠ Clip is STICKY until shown, not sampled. A single clipped sample between two 500 ms
     // refreshes would otherwise never be seen -- and a transient is exactly what clips here.
-    if(g_clip_recent)
+    volatile bool& clip = fb ? g_b_clip_recent : g_clip_recent;
+    if(clip)
     {
         oled_text(110, 40, "C");
-        g_clip_recent = false;
+        clip = false;
     }
 
-    float gr = (!g_dsp_bypass && g_gr_on) ? dsp_chain_comp_gr_db() : 0.f;
-    oled_text(0, 48, "gr");
+    // Drain BOTH channels' OLED GR holds every repaint (like the input holds), so switching focus never
+    // shows a peak that piled up while the other channel was on screen.
+    const float gra = dsp_chain_comp_gr_db(CH_A), grb = dsp_chain_comp_gr_db(CH_B);
+    float gr = (!g_dsp_bypass && g_gr_on) ? (fb ? grb : gra) : 0.f;
+    oled_text(0, 48, fb ? "grB" : "grA");
     oled_bar(kMeterX, 48, kMeterW, 8, (-gr) / 20.f);   // 0..-20 dB of reduction across the bar
     snprintf(buf, sizeof(buf), "%4.1f", (double)(gr < -0.05f ? gr : 0.f));
-    oled_text(84, 48, buf);
+    // ⚠ In BYPASS no comp runs, so an empty bar would look like a dead meter (2026-12-07, it did) -- say why.
+    oled_text(84, 48, g_dsp_bypass ? " byp" : buf);
 
     // ⚠ OUT is metered AFTER everything -- chain, IR and backing bed included. It is a different
     // question from "in": in says whether the front end is driven right, out says whether what
@@ -1695,7 +1822,8 @@ static int StatsRows(StatsRow *r, int max)
         snprintf(r[n].value, sizeof(r[n].value), __VA_ARGS__); n++; } } while(0)
     STAT("cpu avg",   "%d %%",   (int)(g_cpu_avg + 0.5f));
     STAT("cpu peak",  "%d %%",   (int)(g_cpu_pk + 0.5f));
-    STAT("clips",     "%lu",     (unsigned long)g_clips);
+    STAT("clips A",   "%lu",     (unsigned long)g_clips);
+    STAT("clips B",   "%lu",     (unsigned long)g_b_clips);
     STAT("block",     "%lu",     (unsigned long)g_cb_size);
     STAT("rate",      "%d",      (int)hw.AudioSampleRate());
     STAT("callbacks", "%lu",     (unsigned long)g_cb_count);
@@ -1858,8 +1986,6 @@ static void OledTuner(void)
 // auto-match and the trims stop carrying IR level. Band-RMS (not full-band L2) because the energy — and the
 // ear — live in-band; on the Walden it lands out.level ≈ 0.45·2.30 ≈ 1.0, i.e. ~unity. Default OFF until
 // bench recordings confirm the level through the (nonlinear) comp. Direct DFT, no FFT dep; LoadIr blocks.
-static bool  g_ir_norm         = false;
-static float g_ir_norm_applied = 1.0f;   // the scale LoadIr last applied (1.0 = off/none)
 static float IrBandRms(const float* h, int n, float fs)
 {
     const int   BINS = 40;
@@ -1876,8 +2002,11 @@ static float IrBandRms(const float* h, int n, float fs)
     return (float)sqrt(acc / (double)BINS);
 }
 
-static bool LoadIr(const char* name)
+// Load an IR into channel ch's convolver. ⚠ NOT audio-safe -- the caller clears g_irc[ch].active first.
+static bool LoadIr(int ch, const char* name)
 {
+    ChanIr& c    = g_irc[ch];
+    float*  taps = g_ir_taps[ch];
     // ⚠ RESOLVE THE NAME TO A PATH. presets.txt names an IR as a bare filename
     // ("tanglewood.wav"), and the card keeps them in /tonetrix/ir/. Passing the bare name to the
     // file opener looked in the ROOT and failed every time (2026-09-06) -- the preset was fine, the
@@ -1891,7 +2020,8 @@ static bool LoadIr(const char* name)
 
     uint32_t rate = 0, avail = 0;
     CrashPhase(PH_SD_READ); WatchdogKick();   // the blocking bit-bang SD read (prime suspect for the freeze)
-    int      n    = wav_load_mono_f32(path, g_ir_buf, kIrMaxTaps, &rate, &avail);
+    int      n    = wav_load_mono_f32(path, taps, kIrMaxTaps, &rate, &avail);
+    CRUMB();
     if(n <= 0)
     {
         hw.PrintLine("  IR load FAILED: %s (%s)", path, wav_err_str(n));
@@ -1913,26 +2043,27 @@ static bool LoadIr(const char* name)
 
     // Normalise to 0 dB in-band, if enabled — scales the taps by a constant (changes level, NOT tone shape,
     // so a preset's EQ fit is unaffected; only the level trims re-balance).
-    if(g_ir_norm)
+    if(c.norm)
     {
-        const float g = IrBandRms(g_ir_buf, n, 48000.0f);
-        g_ir_norm_applied = (g > 1e-6f) ? (1.0f / g) : 1.0f;
-        for(int k = 0; k < n; k++) g_ir_buf[k] *= g_ir_norm_applied;
-        hw.PrintLine("  IR normalised: band-RMS %.3f -> x%.4f (0 dB in-band)", (double)g, (double)g_ir_norm_applied);
+        const float g = IrBandRms(taps, n, 48000.0f);
+        c.norm_applied = (g > 1e-6f) ? (1.0f / g) : 1.0f;
+        for(int k = 0; k < n; k++) taps[k] *= c.norm_applied;
+        hw.PrintLine("  IR normalised: band-RMS %.3f -> x%.4f (0 dB in-band)", (double)g, (double)c.norm_applied);
     }
     else
-        g_ir_norm_applied = 1.0f;
+        c.norm_applied = 1.0f;
 
     CrashPhase(PH_IR_INIT); WatchdogKick();   // re-init under the running callback
-    if(!g_convolver.init(kIrHeadBlock, kIrTailBlock, g_ir_buf, (size_t)n))
+    CRUMB();
+    if(!c.conv.init(kIrHeadBlock, kIrTailBlock, taps, (size_t)n))
     {
         hw.PrintLine("  convolver init FAILED (out of memory?)");
         return false;
     }
 
-    g_ir_len = n;
-    snprintf(g_ir_name, sizeof(g_ir_name), "%s", path);
-    hw.PrintLine("  IR loaded: %s (%d taps, %lu Hz)", path, n, (unsigned long)rate);
+    c.len = n;
+    snprintf(c.name, sizeof(c.name), "%s", path);
+    hw.PrintLine("  CH %c IR loaded: %s (%d taps, %lu Hz)", ch == CH_B ? 'B' : 'A', path, n, (unsigned long)rate);
     snprintf(g_sd_status, sizeof(g_sd_status), "IR ok: %d taps", n);
     return true;
 }
@@ -2087,7 +2218,26 @@ static void FsendPump(void)
 //
 // ⚠ g_ir_active is cleared FIRST so the callback stops touching the convolver before it is
 // re-initialised, with a short delay to let any in-flight block finish.
-static void SelectPreset(int idx)
+static void PhantomSet(bool on);   // defined with the phantom GPIO below
+
+// CH B with no preset at all: the `off` kind (power-on default, or a b.preset the card lacks). Silent,
+// skipped by the callback, phantom off.
+static void ChanBOff(void)
+{
+    g_irc[CH_B].active = false;
+    System::Delay(5);
+    dsp_chain_set_off(CH_B);
+    g_preset_idx[CH_B] = -1;
+    g_irc[CH_B].len    = 0;
+    snprintf(g_irc[CH_B].name, sizeof(g_irc[CH_B].name), "none");
+    g_phantom_want = false;
+    PhantomSet(false);
+    hw.PrintLine("  >> CH B off");
+}
+
+// Load preset idx into channel ch. CH A runs inst presets only; CH B runs any kind (its preset sets the
+// structure -- see dsp_chain.h). A refused preset (voice/ref on A) prints and changes nothing.
+static void SelectPreset(int ch, int idx)
 {
     if(g_preset_count <= 0)
         return;
@@ -2095,52 +2245,66 @@ static void SelectPreset(int idx)
         idx = g_preset_count - 1;
     if(idx >= g_preset_count)
         idx = 0;
+    if(!dsp_chain_preset_fits(ch, idx))
+    {
+        hw.PrintLine("  ? preset \"%s\" is kind %s -- CH A runs inst presets only",
+                     dsp_chain_preset_name(idx), dsp_chain_kind_name(dsp_chain_preset_kind(idx)));
+        return;
+    }
 
     CrashPhase(PH_PRESET);   // breadcrumb: a crash/hang from here is in the preset load path
-    g_ir_active = false;
+    CRUMB();
+    ChanIr& c = g_irc[ch];
+    c.active = false;
     System::Delay(5);
 
-    dsp_chain_load_preset(idx);
-    g_preset_idx = idx;
-    g_ir_len     = 0;
-    snprintf(g_ir_name, sizeof(g_ir_name), "none");
+    dsp_chain_load_preset(ch, idx);
+    CRUMB();
+    g_preset_idx[ch] = idx;
+    c.len            = 0;
+    snprintf(c.name, sizeof(c.name), "none");
 
-    // ⚠ bk_level of 0 means "not specified", not "silence". The built-in preset table predates this
-    // field and zero-initialises it, so treating 0 as a real level would mute the backing track on
-    // every preset that has not opted in.
-    int         np = 0;
-    const Preset* pl = tt_store_presets(&np);
-    // ⚠ Bypass make-up: <=0 (or absent) means UNITY, not silence -- the built-in preset table
-    // predates the field and zero-initialises it, and a preset that never opted in must still pass
-    // audio when bypassed. Same reasoning as bk_level, opposite default.
-    dsp_chain_set_byp_level((pl && idx < np && pl[idx].byp_level > 0.f) ? pl[idx].byp_level : 1.0f);
+    const Preset* p = dsp_chain_preset(idx);
 
-    // ⚠ Dry blend: <0 (or absent) means "unchanged" so a preset that never opted in keeps whatever the
-    // menu last set; the built-in table zero-inits dry_mix, so 0 there just means "pure IR".
-    if(pl && idx < np && pl[idx].dry_mix >= 0.f) {
-        float d = pl[idx].dry_mix; g_ir_dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d);
-    }
+    // ⚠ Dry blend: <0 means "unchanged" (keep the menu's value); the built-in table zero-inits it, so 0
+    // there just means "pure IR".
+    if(p->dry_mix >= 0.f)
+        c.dry = p->dry_mix < 0.f ? 0.f : (p->dry_mix > 1.f ? 1.f : p->dry_mix);
 
-    if(pl && idx < np && pl[idx].bk_level > 0.f)
-        backing_set_level(pl[idx].bk_level);
+    // ⚠ bk_level of 0 means "not specified", not "silence". The backing bed is CH A's (the guitar's
+    // preset owns the set's levels), so a CH B preset never touches it.
+    if(ch == CH_A && p->bk_level > 0.f)
+        backing_set_level(p->bk_level);
+    CRUMB();
 
-    // ⚠ Unity gain staging opt-in (0/absent = off = old behaviour). Set BEFORE LoadIr so the IR normalises
-    // on this load; comp_auto flips the comp to auto-makeup. Only Walden opts in so far.
-    if(pl && idx < np)
+    // ⚠ PHANTOM: a preset load can only turn it OFF -- see PhantomSet. A phantom preset records the WANT;
+    // the player arms it (menu 48V row / `phantom on`). inst (the 1/4" jack) never wants it.
+    if(ch == CH_B)
     {
-        g_ir_norm = (pl[idx].ir_norm != 0);
-        dsp_chain_set_comp_auto(pl[idx].comp_auto != 0);
+        g_phantom_want = ((p->kind == KIND_VOICE || p->kind == KIND_REF) && p->phantom == 1);
+        if(!g_phantom_want)
+            PhantomSet(false);
+        else if(!g_phantom_on)
+            hw.PrintLine("  48V wanted by \"%s\" -- stays OFF until armed (menu 48V row / `phantom on`)",
+                         dsp_chain_preset_name(idx));
     }
+
+    // Unity gain staging opt-in, set BEFORE LoadIr so the IR normalises on this load.
+    c.norm = (p->ir_norm != 0);
+    CRUMB();
 
     const char* ir = dsp_chain_preset_ir(idx);
-    if(ir && *ir)
-        g_ir_active = LoadIr(ir);
+    if(p->kind == KIND_INST && ir && *ir)
+        c.active = LoadIr(ch, ir);
+    dsp_chain_set_ir_enabled(ch, c.active);
+    CRUMB();
 
-    hw.PrintLine("  >> preset %d/%d \"%s\"  ir %s",
-                 idx + 1, g_preset_count, dsp_chain_preset_name(idx),
-                 g_ir_active ? g_ir_name : "none");
-    snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), using \"%s\"",
-             g_preset_count, dsp_chain_preset_name(idx));
+    hw.PrintLine("  >> CH %c preset %d/%d \"%s\" [%s]  ir %s", ch == CH_B ? 'B' : 'A',
+                 idx + 1, g_preset_count, dsp_chain_preset_name(idx), dsp_chain_kind_name(p->kind),
+                 c.active ? c.name : "none");
+    if(ch == CH_A)
+        snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), using \"%s\"",
+                 g_preset_count, dsp_chain_preset_name(idx));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2168,10 +2332,35 @@ static bool SetI2cKhz(int khz)
 
 extern "C" {
 
-int         app_preset_count(void)      { return g_preset_count; }
-const char* app_preset_name(int i)      { return dsp_chain_preset_name(i); }
-int         app_preset_current(void)    { return g_preset_idx; }
-void        app_preset_load(int i)      { SelectPreset(i); }
+int         app_focus(void)             { return g_focus; }
+bool        app_phantom_on(void)        { return g_phantom_on; }
+bool        app_phantom_wanted(void)    { return g_phantom_want; }
+void        app_phantom_set(bool on)    { PhantomSet(on); g_oled_dirty = true; }
+
+// The FOCUSED channel's preset list = the presets it can run (CH A: inst only; CH B: all), in card order.
+// i is a position in that filtered list; FocusPresetIdx maps it to the shared preset index.
+static int FocusPresetIdx(int i)
+{
+    for(int k = 0, n = 0; k < g_preset_count; k++)
+        if(dsp_chain_preset_fits(g_focus, k) && n++ == i)
+            return k;
+    return -1;
+}
+int         app_preset_count(void)
+{
+    int n = 0;
+    for(int k = 0; k < g_preset_count; k++)
+        if(dsp_chain_preset_fits(g_focus, k)) n++;
+    return n;
+}
+const char* app_preset_name(int i)      { return dsp_chain_preset_name(FocusPresetIdx(i)); }
+int         app_preset_current(void)
+{
+    for(int i = 0, n = app_preset_count(); i < n; i++)
+        if(FocusPresetIdx(i) == g_preset_idx[g_focus]) return i;
+    return 0;
+}
+void        app_preset_load(int i)      { const int k = FocusPresetIdx(i); if(k >= 0) SelectPreset(g_focus, k); }
 
 // Re-mount the SD card and (re-)enumerate presets / backing / IRs after a runtime (re-)insert --
 // the normal-mode companion to the drive-mode card reader. ⚠ FOREGROUND ONLY: it blocks on SD reads
@@ -2233,6 +2422,35 @@ static void SdPowerCycle(void)
     System::Delay(10);       // VDD rise + the card's own power-on reset
 }
 
+// Power-on presets for both channels from config.txt (a.preset / b.preset). A missing CH A name falls
+// back to the FIRST inst preset -- a config naming a preset that does not exist should not mean no
+// preset at all. CH B with no (or an unknown) b.preset is switched OFF -- never left summing preamp
+// hiss, or on a stale preset after a card swap.
+static void LoadBootPresets(void)
+{
+    if(g_preset_count <= 0)
+        return;
+    const char* na = tt_store_boot_preset(CH_A);
+    int         ia = (na && *na) ? dsp_chain_find_preset(na) : -1;
+    if(ia < 0 || !dsp_chain_preset_fits(CH_A, ia))
+    {
+        if(na && *na) hw.PrintLine("  a.preset \"%s\" not found / not inst -- using the first", na);
+        ia = 0;
+        while(ia < g_preset_count && !dsp_chain_preset_fits(CH_A, ia)) ia++;
+    }
+    if(ia < g_preset_count)
+        SelectPreset(CH_A, ia);
+
+    const char* nb = tt_store_boot_preset(CH_B);
+    int         ib = (nb && *nb) ? dsp_chain_find_preset(nb) : -1;
+    if(ib < 0 && nb && *nb)
+        hw.PrintLine("  b.preset \"%s\" not found -- CH B off", nb);
+    if(ib >= 0)
+        SelectPreset(CH_B, ib);
+    else
+        ChanBOff();
+}
+
 static void ReloadCard(void)
 {
     CrashPhase(PH_CARD_RELOAD); WatchdogKick();      // full card reload blocks the foreground for a while
@@ -2266,14 +2484,7 @@ static void ReloadCard(void)
     }
     backing_scan();
     IrScan();
-    { bool cg_set = false; float cg = tt_store_ch2gain(&cg_set); if(cg_set) g_ch2_gain = cg; } // CH B input gain default
-    { bool cm_set = false; float cm = tt_store_ch2mon(&cm_set);  if(cm_set) g_ch2_mon  = cm; }  // CH B -> main mix default
-    const char* boot = tt_store_boot_preset();
-    int         idx  = (boot && *boot) ? dsp_chain_find_preset(boot) : 0;
-    if(idx < 0)
-        idx = 0;
-    if(g_preset_count > 0)
-        SelectPreset(idx);                           // audio-safe: clears IR, loads WAV, re-inits convolver
+    LoadBootPresets();                               // audio-safe: clears IR, loads WAV, re-inits convolver
     snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), %d backing, %d IR",
              g_preset_count, backing_count(), g_ir_file_count);
     hw.PrintLine("  card loaded: %d preset(s), %d backing track(s), %d IR(s)",
@@ -2296,9 +2507,10 @@ int         app_ir_current(void)
     // Index of the loaded IR within the scanned list (0 = none / not found). g_ir_name holds the full
     // path, so compare its basename to the table -- that way it tracks whatever the preset loaded too.
     // ⚠ A built-in IR NAME (no .wav, no-card fallback) won't match a file here and reads as "none".
-    if(!g_ir_active) return 0;
-    const char* base = strrchr(g_ir_name, '/');
-    base = base ? base + 1 : g_ir_name;
+    const ChanIr& c = g_irc[g_focus];
+    if(!c.active) return 0;
+    const char* base = strrchr(c.name, '/');
+    base = base ? base + 1 : c.name;
     for(int i = 0; i < g_ir_file_count; i++)
         if(strcasecmp(base, g_ir_files[i]) == 0) return i + 1;
     return 0;
@@ -2307,15 +2519,18 @@ void        app_ir_select(int i)
 {
     // ⚠ Not audio-safe: LoadIr blocks and re-inits the convolver, so clear g_ir_active FIRST (as
     // SelectPreset does) and let the in-flight block finish. Foreground only (menu), never the callback.
-    g_ir_active = false;
+    ChanIr& c = g_irc[g_focus];
+    c.active = false;
     System::Delay(5);
-    if(i <= 0 || i - 1 >= g_ir_file_count)
+    if(i <= 0 || i - 1 >= g_ir_file_count || dsp_chain_kind(g_focus) != KIND_INST)
     {
-        g_ir_len = 0;
-        snprintf(g_ir_name, sizeof g_ir_name, "none");   // "none": convolution off (dry)
+        c.len = 0;
+        snprintf(c.name, sizeof c.name, "none");   // "none": convolution off (dry). Voice/ref have no IR.
+        dsp_chain_set_ir_enabled(g_focus, false);
         return;
     }
-    g_ir_active = LoadIr(g_ir_files[i - 1]);
+    c.active = LoadIr(g_focus, g_ir_files[i - 1]);
+    dsp_chain_set_ir_enabled(g_focus, c.active);
 }
 
 // ⚠ The menu row drives ALL meters, not just the GR band. A row labelled "GR meter" that leaves the
@@ -2328,8 +2543,8 @@ void        app_i2c_cycle(void)         { SetI2cKhz(g_i2c_khz == 100 ? 400 : g_i
 
 bool        app_gr_enabled(void)        { return g_meters_on; }
 void        app_gr_set(bool on)         { g_meters_on = on; g_gr_on = on; g_oled_dirty = true; }
-float       app_ir_dry(void)            { return g_ir_dry; }
-void        app_ir_dry_set(float d)     { g_ir_dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d); }
+float       app_ir_dry(void)            { return g_irc[g_focus].dry; }
+void        app_ir_dry_set(float d)     { g_irc[g_focus].dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d); }
 int         app_hp_vol(void)            { return g_hp_vol; }
 void        app_hp_vol_set(int v)       { if(v<0) v=0; if(v>63) v=63; g_hp_vol=(uint8_t)v; HpWrite(0x02, g_hp_vol & 0x3F); }
 
@@ -2380,42 +2595,48 @@ static bool DriveFlagTakeIfSet(void)
 // saves the current preset NAME (not index: the Sync may have added/removed presets) + bypass into RTC
 // backup regs; the first normal boot after it restores them and clears the record. A real power-up loses
 // the backup domain (no VBAT), so a cold boot is still transparent on boot_preset, exactly as before.
-// Regs: BKP8R = magic | bypass bit; BKP9R..BKP16R = the name, 32 bytes NUL-padded. (BKP0R drive flag,
-// BKP1R..7R crash record.)
+// Regs: BKP8R = magic | bypass bit; BKP9R..BKP16R = the CH A name, BKP17R..BKP24R = the CH B name
+// (2026-12-07), 32 bytes NUL-padded each. (BKP0R drive flag, BKP1R..7R crash record.)
 static constexpr uint32_t kResumeMagic = 0x5E5A0000u; // low bit = bypass
 static constexpr int      kResumeNameRegs = 8;          // 8 × 4 = 32 bytes incl. NUL
 static volatile uint32_t* ResumeReg(int i) { return &RTC->BKP8R + i; } // BKP8R..BKP16R are contiguous
 
-static void ResumeSave(const char* preset, bool bypass)
+static void ResumeSave(const char* const preset[TT_N_CH], bool bypass)
 {
     BackupRegAccess();
-    char name[kResumeNameRegs * 4] = {};
-    if(preset)
-        strncpy(name, preset, sizeof(name) - 1);
-    for(int i = 0; i < kResumeNameRegs; i++)
+    for(int ch = 0; ch < TT_N_CH; ch++)
     {
-        uint32_t w;
-        memcpy(&w, name + 4 * i, 4);
-        *ResumeReg(1 + i) = w;
+        char name[kResumeNameRegs * 4] = {};
+        if(preset[ch])
+            strncpy(name, preset[ch], sizeof(name) - 1);
+        for(int i = 0; i < kResumeNameRegs; i++)
+        {
+            uint32_t w;
+            memcpy(&w, name + 4 * i, 4);
+            *ResumeReg(1 + ch * kResumeNameRegs + i) = w;
+        }
     }
     *ResumeReg(0) = kResumeMagic | (bypass ? 1u : 0u);
 }
 
 // Take (and clear) the saved state. False if there is none (cold boot / normal reset).
-static bool ResumeTake(char* name, int cap, bool* bypass)
+static bool ResumeTake(char name[TT_N_CH][40], bool* bypass)
 {
     BackupRegAccess();
     const uint32_t m = *ResumeReg(0);
     if((m & 0xFFFF0000u) != kResumeMagic)
         return false;
-    char buf[kResumeNameRegs * 4 + 1] = {};
-    for(int i = 0; i < kResumeNameRegs; i++)
+    for(int ch = 0; ch < TT_N_CH; ch++)
     {
-        const uint32_t w = *ResumeReg(1 + i);
-        memcpy(buf + 4 * i, &w, 4);
+        char buf[kResumeNameRegs * 4 + 1] = {};
+        for(int i = 0; i < kResumeNameRegs; i++)
+        {
+            const uint32_t w = *ResumeReg(1 + ch * kResumeNameRegs + i);
+            memcpy(buf + 4 * i, &w, 4);
+        }
+        snprintf(name[ch], 40, "%s", buf);
     }
     *ResumeReg(0) = 0; // one-shot: a later watchdog/manual reset is a normal boot again
-    snprintf(name, cap, "%s", buf);
     *bypass = (m & 1u) != 0;
     return true;
 }
@@ -2425,7 +2646,10 @@ static void RebootToDriveMode(void)
 {
     recorder_stop();                 // close the take cleanly -- the reset would leave it at its last sync
     BackupRegAccess();
-    ResumeSave(g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx) : nullptr, g_dsp_bypass);
+    const char* names[TT_N_CH];
+    for(int ch = 0; ch < TT_N_CH; ch++)
+        names[ch] = (g_preset_count > 0 && g_preset_idx[ch] >= 0) ? dsp_chain_preset_name(g_preset_idx[ch]) : nullptr;
+    ResumeSave(names, g_dsp_bypass);
     RTC->BKP0R = kDriveMagic;
     __DSB();
     NVIC_SystemReset();
@@ -2458,6 +2682,27 @@ static const char* CrashPhaseName(uint32_t p)
     }
 }
 static inline void CrashPhase(uint32_t p) { RTC->BKP7R = p; }
+// ⚠ FINE BREADCRUMB (2026-12-07): the phase alone said "preset load" / "SD read" for three watchdog
+// resets in 30 min -- not enough to find the hang. CRUMB() records the SOURCE LINE the foreground last
+// passed (BKP25R); the boot report prints it, so `grep -n` finds the exact spot.
+// Stall classifier, run from the 10 kHz TIM4 tick (lowest IRQ priority, so it still runs while the
+// FOREGROUND is stuck -- but NOT if the audio ISR hogs the CPU). After 5 s with no main-loop pass it
+// records, once: BKP26R = 0x5A000000 | audio callbacks during the stall (alive ≈ 3750 / 5 s), BKP27R =
+// SDMMC1->STA. No record at all after a watchdog reset = even TIM4 was starved = an ISR ran away.
+static volatile uint32_t g_loop_iter = 0;
+
+static void StallCheckTick(void)
+{
+    static uint32_t last_iter = 0, ticks = 0, cb0 = 0;
+    const uint32_t it = g_loop_iter;
+    if(it != last_iter) { last_iter = it; ticks = 0; cb0 = g_cb_count; return; }
+    if(++ticks == 50000u)   // 5 s at 10 kHz
+    {
+        const uint32_t d = g_cb_count - cb0;
+        RTC->BKP26R = 0x5A000000u | (d > 0xFFFFFFu ? 0xFFFFFFu : d);
+        RTC->BKP27R = SDMMC1->STA;
+    }
+}
 
 // IWDG independent watchdog (~4 s). Once started it cannot be stopped; the monitor loop kicks it, and
 // the long blocking load steps kick it too, so a NORMAL slow load never trips -- only a true hang does.
@@ -2526,6 +2771,18 @@ static void InstallFaultVectors(void)
     SCB->SHCSR |= SCB_SHCSR_USGFAULTENA_Msk | SCB_SHCSR_BUSFAULTENA_Msk | SCB_SHCSR_MEMFAULTENA_Msk;
 }
 
+// ⚠ The boot print alone is usually LOST: nothing is listening on USB serial that early (2026-12-07: a
+// crash+reboot left no trace). So the report is also KEPT in RAM for the whole session and printed by
+// `crash` and in `status` -- ask after the fact.
+static char g_crash_txt[3][128] = { "none since power-on", "", "" };
+#define CRASH_LINE(i, ...) do { snprintf(g_crash_txt[i], sizeof g_crash_txt[i], __VA_ARGS__); \
+                                hw.PrintLine("%s", g_crash_txt[i]); } while(0)
+static void CrashPrintKept(void)
+{
+    for(int i = 0; i < 3; i++)
+        if(g_crash_txt[i][0]) { hw.PrintLine("  last reset: %s", g_crash_txt[i]); System::Delay(20); }
+}
+
 // At boot: print any crash record that survived a reset (fault, or an IWDG hang), then clear it.
 static void CrashReportAtBoot(void)
 {
@@ -2535,22 +2792,33 @@ static void CrashReportAtBoot(void)
     {
         static const char* kNames[] = { "?", "HardFault", "MemManage", "BusFault", "UsageFault" };
         const uint32_t c = rec & 0xFFu;
-        hw.PrintLine("⚠ RECOVERED FROM FAULT: %s  PC=0x%08lX LR=0x%08lX",
-                     c <= 4 ? kNames[c] : "?", (unsigned long)RTC->BKP4R, (unsigned long)RTC->BKP5R);
-        hw.PrintLine("   CFSR=0x%08lX HFSR=0x%08lX FAR=0x%08lX  phase=%s",
-                     (unsigned long)RTC->BKP2R, (unsigned long)RTC->BKP3R,
-                     (unsigned long)RTC->BKP6R, CrashPhaseName(RTC->BKP7R));
-        hw.PrintLine("   -> arm-none-eabi-addr2line -e build/tone_trixter_daisy.elf 0x%08lX",
-                     (unsigned long)RTC->BKP4R);
+        CRASH_LINE(0, "⚠ RECOVERED FROM FAULT: %s  PC=0x%08lX LR=0x%08lX",
+                   c <= 4 ? kNames[c] : "?", (unsigned long)RTC->BKP4R, (unsigned long)RTC->BKP5R);
+        CRASH_LINE(1, "   CFSR=0x%08lX HFSR=0x%08lX FAR=0x%08lX  phase=%s",
+                   (unsigned long)RTC->BKP2R, (unsigned long)RTC->BKP3R,
+                   (unsigned long)RTC->BKP6R, CrashPhaseName(RTC->BKP7R));
+        CRASH_LINE(2, "   -> arm-none-eabi-addr2line -e build/tone_trixter_daisy.elf 0x%08lX",
+                   (unsigned long)RTC->BKP4R);
         RTC->BKP1R = 0;
     }
     else if(RCC->RSR & RCC_RSR_IWDG1RSTF)
     {
-        hw.PrintLine("⚠ RECOVERED FROM HANG (watchdog): last phase = %s", CrashPhaseName(RTC->BKP7R));
-        hw.PrintLine("   foreground blocked >4 s with no CPU fault -- a stuck blocking call");
+        CRASH_LINE(0, "⚠ RECOVERED FROM HANG (watchdog): phase=%s  line=%lu", CrashPhaseName(RTC->BKP7R),
+                   (unsigned long)RTC->BKP25R);
+        const uint32_t st = RTC->BKP26R;
+        if((st & 0xFF000000u) == 0x5A000000u)
+            CRASH_LINE(1, "   foreground stuck; audio cb during stall=%lu (~3750 = audio alive) SDMMC STA=0x%08lX",
+                       (unsigned long)(st & 0xFFFFFFu), (unsigned long)RTC->BKP27R);
+        else
+            CRASH_LINE(1, "   no stall record: even the lowest-priority timer was starved -> an ISR ran away");
     }
+    else if(RCC->RSR & (RCC_RSR_BORRSTF | RCC_RSR_PORRSTF))
+        snprintf(g_crash_txt[0], sizeof g_crash_txt[0], "power-on / brown-out (no crash record)");
+    else if(RCC->RSR & RCC_RSR_PINRSTF)
+        snprintf(g_crash_txt[0], sizeof g_crash_txt[0], "reset pin / software reset (no crash record)");
     RCC->RSR |= RCC_RSR_RMVF;   // clear the reset-cause flags so the next boot reads clean
     CrashPhase(PH_IDLE);
+    RTC->BKP25R = 0; RTC->BKP26R = 0; RTC->BKP27R = 0;
 }
 
 // ---- SD recorder: start/stop shared by the footswitch chord, the menu row and the `rec` command ----
@@ -2589,6 +2857,124 @@ void        app_rec_toggle(void)        { if(recorder_active()) RecStop(); else 
 
 static void PrintFullReport();
 
+// Board-level commands for ONE channel: `cmd` is the text after "a." / "b.". Returns false if it is not
+// one of these, so the caller passes the whole line to dsp_chain_command (stage/param language).
+static bool HandleChanCommand(int ch, const char* cmd)
+{
+    const char  L = dsp_chain_ch_letter(ch);
+    ChanIr&     c = g_irc[ch];
+    // "<word>" or "<word> <arg>": a = the argument ("" if none). Never matches a stage.param token.
+    auto is = [&](const char* w, const char** a) -> bool {
+        const size_t n = strlen(w);
+        if(strncmp(cmd, w, n) != 0 || (cmd[n] != 0 && cmd[n] != ' '))
+            return false;
+        const char* p = cmd + n;
+        while(*p == ' ') p++;
+        *a = p;
+        return true;
+    };
+    auto onoff = [](const char* a) { return !(a[0] == '0' || strncmp(a, "off", 3) == 0); };
+    const char* a = "";
+
+    if(is("preset", &a))
+    {
+        if(*a)
+        {
+            const int i = (a[0] >= '0' && a[0] <= '9') ? atoi(a) : dsp_chain_find_preset(a);
+            if(i < 0 || i >= g_preset_count) hw.PrintLine("? no preset '%s'", a);
+            else                             SelectPreset(ch, i);
+        }
+        const int i = g_preset_idx[ch];
+        hw.PrintLine("%c.preset=%s kind=%s", L, i >= 0 ? dsp_chain_preset_name(i) : "-",
+                     dsp_chain_kind_name(dsp_chain_kind(ch)));
+        return true;
+    }
+    if(is("byplevel", &a))
+    {
+        if(*a) dsp_chain_set_byp_level(ch, (float)atof(a));
+        hw.PrintLine("%c.byplevel=%.2f  (1.00 = true unity; set 1.00 for any measurement)", L,
+                     (double)dsp_chain_byp_level(ch));
+        return true;
+    }
+    if(is("irdry", &a))
+    {
+        if(*a) { float d = (float)atof(a); c.dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d); }
+        hw.PrintLine("%c.irdry=%.2f  (0 = pure IR; HP 2.5 kHz dry for the attack)", L, (double)c.dry);
+        return true;
+    }
+    if(is("irs", &a))   // machine line for the studio
+    {
+        const char* cur = strrchr(c.name, '/');
+        cur = cur ? cur + 1 : c.name;
+        char buf[128];   // PrintLine caps at 128 B; en= goes before files= so the toggle never truncates
+        int off = snprintf(buf, sizeof buf, "%c.irs cur=%s en=%d files=", L, cur, dsp_chain_ir_on(ch) ? 1 : 0);
+        for(int i = 0; i < g_ir_file_count && off < (int)sizeof(buf) - 36; i++)
+            off += snprintf(buf + off, sizeof(buf) - off, "%s%s", i ? "," : "", g_ir_files[i]);
+        hw.PrintLine("%s", buf);
+        return true;
+    }
+    if(is("iron", &a))   // gates the convolution, keeps the loaded IR
+    {
+        if(*a) dsp_chain_set_ir_enabled(ch, onoff(a) && c.active);
+        hw.PrintLine("%c.iron=%d", L, dsp_chain_ir_on(ch) ? 1 : 0);
+        return true;
+    }
+    if(is("ir", &a))     // load an IR live (basename in /tonetrix/ir); NOT saved to the preset
+    {
+        if(dsp_chain_kind(ch) != KIND_INST) { hw.PrintLine("? CH %c is %s -- IRs are for inst presets",
+                                                          L - 32, dsp_chain_kind_name(dsp_chain_kind(ch))); return true; }
+        c.active = false;                // ⚠ stop the callback touching the convolver during re-init
+        const bool ok = *a && LoadIr(ch, a);
+        c.active = ok;
+        dsp_chain_set_ir_enabled(ch, ok);
+        hw.PrintLine("%c.ir=%s %s", L, a, ok ? "ok" : "FAILED");
+        return true;
+    }
+    if(is("irnorm", &a))
+    {
+        if(*a)
+        {
+            c.norm = onoff(a);
+            if(c.len > 0)                // reload (NOT audio-safe: drop the convolver first)
+            {
+                char nm[64];
+                snprintf(nm, sizeof nm, "%s", c.name);
+                c.active = false;
+                c.active = LoadIr(ch, nm);
+            }
+        }
+        hw.PrintLine("%c.irnorm=%d  applied=x%.4f", L, c.norm ? 1 : 0, (double)c.norm_applied);
+        return true;
+    }
+    if(is("irtaps", &a))   // raw f32 taps for the studio's EXACT host-FFT overlay
+    {
+        if(!c.active || c.len <= 0) { hw.PrintLine("fbegin %c.irtaps 0", L); hw.PrintLine("fend 00000000"); return true; }
+        FsendStartMem((const uint8_t*)g_ir_taps[ch], (uint32_t)c.len * 4u, ch == CH_B ? "b.irtaps" : "a.irtaps");
+        return true;
+    }
+    if(is("compauto", &a))
+    {
+        if(*a) dsp_chain_set_comp_auto(ch, onoff(a));
+        hw.PrintLine("%c.compauto=%d  (1 = auto-makeup, fixed comp.makeup ignored)", L, dsp_chain_comp_auto(ch) ? 1 : 0);
+        return true;
+    }
+    if(is("cgr", &a))      // host-path peak-hold (own copy -- never steals the OLED meter)
+    {
+        const float gr = dsp_chain_comp_gr_db_host(ch), in = dsp_chain_comp_in_db_host(ch);
+        hw.PrintLine("%c.cgr gr=%.2f in=%.2f", L, (double)gr, (double)in);
+        return true;
+    }
+    if(ch == CH_B && is("meter", &a))
+    {
+        const float db = g_b_peak > 1e-6f ? 20.f * log10f(g_b_peak) : -120.f;
+        hw.PrintLine("b.meter peak=%.4f (%.1f dBFS, raw input)  clips=%lu  kind=%s  phantom=%s%s",
+                     (double)g_b_peak, (double)db, (unsigned long)g_b_clips, dsp_chain_kind_name(dsp_chain_kind(CH_B)),
+                     g_phantom_on ? "ON" : "off", (g_phantom_want && !g_phantom_on) ? " (wanted, not armed)" : "");
+        return true;
+    }
+    return false;
+}
+
 static void HandleCommand(const char* line)
 {
     if(!line || !*line)
@@ -2607,30 +2993,32 @@ static void HandleCommand(const char* line)
         hw.PrintLine("  dfu               reboot to the bootloader");
         hw.PrintLine("  drive             reboot into USB drive mode (card as a disk; power-cycle to exit)");
         hw.PrintLine(" -- presets / audio --");
-        hw.PrintLine("  presets           list presets");
-        hw.PrintLine("  preset <n|name>   select preset (loads its IR)");
-        hw.PrintLine("  bypass on|off     chain bypass");
-        hw.PrintLine("  byplevel <0..8>   bypass make-up, to level-match the A/B");
-        hw.PrintLine("  irdry <0..1>      dry-piezo blend (HP 2.5 kHz) back onto the IR -- pick-attack");
-        hw.PrintLine("  irs               list IRs in /tonetrix/ir + the current one");
-        hw.PrintLine("  iron on|off       IR on/off A/B toggle (gates the body IR, keeps it loaded)");
-        hw.PrintLine("  ir <name>         load an IR live (not saved to the preset)");
-        hw.PrintLine("  irfreq            24-pt smoothed log-magnitude of the loaded IR (studio overlay)");
-        hw.PrintLine("  ircomb            300-pt log-magnitude of the loaded IR (studio comb overlay)");
+        hw.PrintLine("  presets           list presets (kind, *A / *B = loaded on that channel)");
+        hw.PrintLine("  bypass on|off     BOTH channels dry");
+        hw.PrintLine("  focus [a|b]       channel the encoder/menu edits (pedal: double-click)");
+        hw.PrintLine(" -- per channel: prefix a. or b. --");
+        hw.PrintLine("  a.preset <n|name> load a preset into that channel (A: inst only; B: any kind)");
+        hw.PrintLine("  a.byplevel <0..8> bypass make-up, to level-match the A/B");
+        hw.PrintLine("  a.irdry <0..1>    HP 2.5 kHz dry blend back onto the IR -- pick attack");
+        hw.PrintLine("  a.irs             list IRs in /tonetrix/ir + that channel's current one");
+        hw.PrintLine("  a.iron on|off     IR on/off toggle (gates the IR, keeps it loaded)");
+        hw.PrintLine("  a.ir <name>       load an IR live (inst only; not saved to the preset)");
+        hw.PrintLine("  a.irnorm on|off   normalise the IR to 0 dB in-band (reloads it)");
+        hw.PrintLine("  a.irtaps          stream the channel's raw f32 IR taps (studio overlay)");
+        hw.PrintLine("  a.compauto on|off comp auto-makeup");
+        hw.PrintLine("  a.cgr             comp meter: peak GR + peak in since the last poll (studio)");
+        hw.PrintLine("  b.meter           CH B raw input peak + kind + phantom");
+        hw.PrintLine("  crash             why the last reset happened (fault / watchdog record kept from boot)");
+        hw.PrintLine("  levels: a.in.level / a.out.level, b.in.level / b.out.level (no b.trim/b.mix since 2026-12-07)");
         hw.PrintLine("  sdbench [path]    measure SD read KB/s (default: current IR; pass a backing track)");
         hw.PrintLine("  sdpins            SD line float/short test -- REMOVE the card first (checks CS/SCK/MOSI/MISO)");
         hw.PrintLine("  sdcheck           re-run the microSD CMD0 test live (re-seat a card, then run -- no reboot)");
         hw.PrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
         hw.PrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         hw.PrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
-        hw.PrintLine("  irtaps            stream the loaded IR's raw f32 taps (studio EXACT host-FFT overlay)");
         hw.PrintLine("  lplevel <0..2>    looper playback level");
         hw.PrintLine("  tuner on|off      tuner");
-        hw.PrintLine(" -- CH B / XLR bring-up --");
-        hw.PrintLine("  phantom on|off    48 V phantom enable (D26) -- NO dynamic/ribbon mic!");
-        hw.PrintLine("  ch2               CH2 (AIN2) input peak/dBFS + phantom + gain + monitor state");
-        hw.PrintLine("  ch2gain <g>       CH B input gain into USB ch4/5 + meter (persist: config.txt ch2gain)");
-        hw.PrintLine("  ch2mon <gain>     sum raw CH2 into the main out to hear it (0 = off)");
+        hw.PrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row)");
         hw.PrintLine("  gr on|off         GR band on the home screen");
         hw.PrintLine("  meters on|off     home meter repaints (off = quiet I2C)");
         hw.PrintLine("  i2c 100|400|1000  bus clock kHz -- see the note, edges not clock");
@@ -2654,7 +3042,7 @@ static void HandleCommand(const char* line)
         hw.PrintLine("  encwatch on|off   print A/B on every change (finds a dry joint)");
         hw.PrintLine("  encdet 2|4        quarter steps per detent (4 = full cycle)");
         hw.PrintLine("  ---- and every dsp_chain command ----");
-        dsp_chain_command("?");
+        dsp_chain_command("help");
         return;
     }
     if(strcmp(line, "status") == 0)  { PrintFullReport(); return; }
@@ -2833,21 +3221,28 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "presets") == 0)
     {
         for(int i = 0; i < g_preset_count; i++)
-            hw.PrintLine("  %c%d %-12s ir=%s", i == g_preset_idx ? '*' : ' ', i,
-                         dsp_chain_preset_name(i), dsp_chain_preset_ir(i));
+            hw.PrintLine("  %c%c%2d %-16s %-5s ir=%s", i == g_preset_idx[CH_A] ? 'A' : ' ',
+                         i == g_preset_idx[CH_B] ? 'B' : ' ', i, dsp_chain_preset_name(i),
+                         dsp_chain_kind_name(dsp_chain_preset_kind(i)), dsp_chain_preset_ir(i));
         return;
     }
-    if(strncmp(line, "preset ", 7) == 0)
+    if(strncmp(line, "focus", 5) == 0)
     {
-        const char* a = line + 7;
-        int         i = (a[0] >= '0' && a[0] <= '9') ? atoi(a) : dsp_chain_find_preset(a);
-        if(i < 0 || i >= g_preset_count)
-            hw.PrintLine("? no preset '%s'", a);
-        else
-        {
-            SelectPreset(i);
-            g_oled_dirty = true;
-        }
+        const char* a = line + 5;
+        while(*a == ' ') a++;
+        if(*a == 'a' || *a == 'A') g_focus = CH_A;
+        else if(*a == 'b' || *a == 'B') g_focus = CH_B;
+        g_preset_pending = -1;
+        g_oled_dirty     = true;
+        hw.PrintLine("focus=%c", dsp_chain_ch_letter(g_focus));
+        return;
+    }
+    // ⚠ Channel-prefixed board commands (a.preset, b.meter, ...). Anything this does not claim falls
+    // through to dsp_chain_command for the stage/param language (a.eq.mid_gain 3).
+    if((line[0] == 'a' || line[0] == 'b' || line[0] == 'A' || line[0] == 'B') && line[1] == '.'
+       && HandleChanCommand((line[0] == 'b' || line[0] == 'B') ? CH_B : CH_A, line + 2))
+    {
+        g_oled_dirty = true;
         return;
     }
     if(strncmp(line, "tuner ", 6) == 0)
@@ -2883,36 +3278,10 @@ static void HandleCommand(const char* line)
     {
         // ⚠ Bring the boost up with NO mic connected (or a condenser only). A dynamic/ribbon mic can
         // be damaged by phantom. Measure the 48 V rail + XLR pins 2/3 (each ~48 V, matched) unloaded.
-        g_phantom_on = (strcmp(line + 8, "on") == 0);
-        g_phantom_en.Write(g_phantom_on);
+        PhantomSet(strcmp(line + 8, "on") == 0);   // override until the next CH B preset load
         hw.PrintLine("phantom 48V = %s  (D26 %s)%s", g_phantom_on ? "ON" : "off",
                      g_phantom_on ? "HIGH" : "LOW",
                      g_phantom_on ? "  -- NO dynamic/ribbon mic connected!" : "");
-        return;
-    }
-    if(strncmp(line, "ch2gain", 7) == 0)     // CH B INPUT gain — scales AIN2 into USB ch4/5 + the meter
-    {
-        if(line[7] == ' ')
-            g_ch2_gain = (float)atof(line + 8);
-        if(g_ch2_gain < 0.f) g_ch2_gain = 0.f;
-        hw.PrintLine("CH B input gain = %.3f  (scales AIN2 into USB ch4/5 + the ch2 meter; persist in config.txt as ch2gain)",
-                     (double)g_ch2_gain);
-        return;
-    }
-    if(strncmp(line, "ch2mon", 6) == 0)      // CH2 (AIN2) raw monitor into the main out; arg = gain
-    {
-        if(line[6] == ' ')
-            g_ch2_mon = (float)atof(line + 7);
-        if(g_ch2_mon < 0.f) g_ch2_mon = 0.f;
-        hw.PrintLine("CH2 monitor gain = %.2f  (0 = off; raw AIN2 summed to the main out)", (double)g_ch2_mon);
-        return;
-    }
-    if(strcmp(line, "ch2") == 0)             // CH2 input level -- a signal here needs no mic to see
-    {
-        float db = g_ch2_peak > 1e-6f ? 20.f * log10f(g_ch2_peak) : -120.f;
-        hw.PrintLine("CH2 (AIN2) peak = %.4f  (%.1f dBFS)   phantom=%s   gain=%.3f   mon=%.2f",
-                     (double)g_ch2_peak, (double)db, g_phantom_on ? "ON" : "off",
-                     (double)g_ch2_gain, (double)g_ch2_mon);
         return;
     }
     if(strncmp(line, "tunerdbg ", 9) == 0)
@@ -2968,6 +3337,14 @@ static void HandleCommand(const char* line)
             hw.PrintLine("  ⚠ use this for any noise measurement -- no I2C traffic while idle");
         return;
     }
+    if(strcmp(line, "grdbg") == 0)   // why the home GR row reads what it does (2026-12-07: grB stuck 0.0)
+    {
+        hw.PrintLine("grdbg gr_on=%d meters_on=%d focus=%d bypass=%d peekA=%.4f peekB=%.4f kindB=%s",
+                     g_gr_on ? 1 : 0, g_meters_on ? 1 : 0, g_focus, g_dsp_bypass ? 1 : 0,
+                     (double)dsp_chain_comp_gr_peek(CH_A), (double)dsp_chain_comp_gr_peek(CH_B),
+                     dsp_chain_kind_name(dsp_chain_kind(CH_B)));
+        return;
+    }
     if(strncmp(line, "gr ", 3) == 0)
     {
         g_gr_on      = (strcmp(line + 3, "on") == 0);
@@ -3021,24 +3398,11 @@ static void HandleCommand(const char* line)
         g_oled_dirty = true;
         return;
     }
-    if(strncmp(line, "byplevel ", 9) == 0)
-    {
-        dsp_chain_set_byp_level((float)atof(line + 9));
-        hw.PrintLine("byplevel=%.2f  (1.00 = true unity)", (double)dsp_chain_byp_level());
-        hw.PrintLine("  ⚠ set 1.00 for any measurement -- this lifts the DRY path");
-        return;
-    }
-    if(strncmp(line, "irdry ", 6) == 0)
-    {
-        float d = (float)atof(line + 6); g_ir_dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d);
-        hw.PrintLine("irdry=%.2f  (0 = pure IR; HP 2.5 kHz dry for the pick attack)", (double)g_ir_dry);
-        return;
-    }
     if(strncmp(line, "sdbench", 7) == 0)   // measure SD read throughput (bit-bang SPI) -- sizes the file channel
     {
         const char* path = line + 7;
         while(*path == ' ') path++;
-        if(!*path) path = g_ir_name;           // default: the current IR (pass a big backing track for realism)
+        if(!*path) path = g_irc[CH_A].name;           // default: the current IR (pass a big backing track for realism)
         FIL f;
         if(f_open(&f, path, FA_READ) != FR_OK) { hw.PrintLine("sdbench: open FAILED: %s", path); return; }
         static uint8_t buf[2048] __attribute__((section(".sdram_bss")));   // keep it out of precious DTCM
@@ -3197,54 +3561,6 @@ static void HandleCommand(const char* line)
         FsendStart(line + 6);
         return;
     }
-    if(strcmp(line, "irtaps") == 0)   // stream the loaded IR's raw f32 taps for the EXACT host-side FFT overlay
-    {
-        if(!g_ir_active || g_ir_len <= 0) { hw.PrintLine("fbegin irtaps 0"); hw.PrintLine("fend 00000000"); return; }
-        FsendStartMem((const uint8_t*)g_ir_buf, (uint32_t)g_ir_len * 4u, "irtaps");  // g_ir_len f32 samples
-        return;
-    }
-    if(strcmp(line, "cgr") == 0)   // comp meter for the studio: peak gain-reduction + peak input since last poll
-    {
-        // Host-path peak-hold (own copy, doesn't steal the OLED meter). Both <=0-ish dB. When the comp
-        // stage is bypassed/off the reduction reads 0 (the dsp just leaves gain=1).
-        float gr = dsp_chain_comp_gr_db_host();   // <= 0 dB, 0 = not compressing
-        float in = dsp_chain_comp_in_db_host();   // dBFS peak into the comp
-        hw.PrintLine("cgr gr=%.2f in=%.2f", (double)gr, (double)in);
-        return;
-    }
-    if(strncmp(line, "iron", 4) == 0)   // IR on/off A/B toggle: gates the convolution, keeps the loaded IR
-    {
-        const char* a = line + 4;
-        while(*a == ' ') a++;
-        if(*a)   // arg -> set; bare `iron` just reports
-            dsp_chain_set_ir_enabled(!(a[0] == '0' || strncmp(a, "off", 3) == 0));
-        hw.PrintLine("iron=%d", dsp_chain_ir_on() ? 1 : 0);
-        return;
-    }
-    if(strncmp(line, "irnorm", 6) == 0)   // normalise loaded IR to 0 dB in-band (experimental; reloads the IR)
-    {
-        const char* a = line + 6;
-        while(*a == ' ') a++;
-        if(*a)   // arg -> set + reload the current IR so it takes effect; bare `irnorm` just reports
-        {
-            g_ir_norm = !(a[0] == '0' || strncmp(a, "off", 3) == 0);
-            if(g_ir_name[0] && strcmp(g_ir_name, "none") != 0)   // reload (NOT audio-safe: drop convolver first)
-            {
-                g_ir_active = false;
-                g_ir_active = LoadIr(g_ir_name);
-            }
-        }
-        hw.PrintLine("irnorm=%d  applied=x%.4f", g_ir_norm ? 1 : 0, (double)g_ir_norm_applied);
-        return;
-    }
-    if(strncmp(line, "compauto", 8) == 0)   // comp auto-makeup (1/avg-GR) — unity gain staging (experimental)
-    {
-        const char* a = line + 8;
-        while(*a == ' ') a++;
-        if(*a) dsp_chain_set_comp_auto(!(a[0] == '0' || strncmp(a, "off", 3) == 0));
-        hw.PrintLine("compauto=%d  (1 = auto-makeup, fixed comp.makeup ignored)", dsp_chain_comp_auto() ? 1 : 0);
-        return;
-    }
     if(strcmp(line, "levels") == 0)   // RMS of DRY vs WET since the last call -> loudness match (not peaks)
     {
         uint32_t n = g_lvl_n;
@@ -3255,105 +3571,6 @@ static void HandleCommand(const char* line)
         double wdb = 20.0 * log10(rw > 1e-9 ? rw : 1e-9);
         hw.PrintLine("levels n=%lu (%.2fs)  DRY=%.1f  WET=%.1f dBFS RMS  WET-DRY=%+.2f dB",
                      (unsigned long)n, (double)n / 48000.0, ddb, wdb, wdb - ddb);
-        return;
-    }
-    if(strcmp(line, "irs") == 0)   // list scanned IRs + the current one (machine line for the studio)
-    {
-        const char* cur = strrchr(g_ir_name, '/');
-        cur = cur ? cur + 1 : g_ir_name;
-        char buf[128];   // PrintLine caps at 128 B; en= goes before files= so the toggle state never truncates
-        int off = snprintf(buf, sizeof buf, "irs cur=%s en=%d files=", cur, dsp_chain_ir_on() ? 1 : 0);
-        for(int i = 0; i < g_ir_file_count && off < (int)sizeof(buf) - 36; i++)
-            off += snprintf(buf + off, sizeof(buf) - off, "%s%s", i ? "," : "", g_ir_files[i]);
-        hw.PrintLine("%s", buf);
-        return;
-    }
-    if(strncmp(line, "ir ", 3) == 0)   // load an IR live (basename in /tonetrix/ir); NOT saved to preset
-    {
-        const char* nm = line + 3;
-        g_ir_active = false;            // ⚠ stop the callback touching the convolver during re-init
-        bool ok = LoadIr(nm);
-        g_ir_active = ok;
-        hw.PrintLine("ir=%s %s", nm, ok ? "ok" : "FAILED");
-        return;
-    }
-    if(strcmp(line, "ircomb") == 0)   // 300-pt log-magnitude of the loaded IR -> studio comb overlay
-    {
-        // 300 log-spaced points (matches the studio's BUCKETS) sent 24/line across 13 lines; the studio
-        // smooths them with the SAME smooth_freq as the wet/dry traces. ⚠ Keep it to 13 lines: a bigger
-        // dump's long CDC TransmitSync burst (contending with the IRQ-driven audio IN on the shared USB
-        // core) dropped the wet/dry stream.
-        if(!g_ir_active || g_ir_len <= 0) { hw.PrintLine("ircomb n=0"); return; }
-        const int   N   = 300;
-        const int   PER = 24;
-        const float fs  = 48000.f;
-        for(int base = 0; base < N; base += PER)
-        {
-            char buf[128];
-            int  off = snprintf(buf, sizeof buf, "ircomb n=%d o=%d db=", N, base);
-            int  end = base + PER; if(end > N) end = N;
-            for(int i = base; i < end; i++)
-            {
-                float f = 20.f * powf(1000.f, (float)i / (float)(N - 1));
-                float w = 6.2831853f * f / fs;
-                float c = cosf(w), s = -sinf(w);
-                float cr = 1.f, ci = 0.f, ar = 0.f, ai = 0.f;
-                for(int n = 0; n < g_ir_len; n++)
-                {
-                    float h = g_ir_buf[n];
-                    ar += h * cr; ai += h * ci;
-                    float nr = cr * c - ci * s;
-                    ci = cr * s + ci * c;
-                    cr = nr;
-                }
-                float p  = ar * ar + ai * ai;
-                float db = 10.f * log10f(p < 1e-12f ? 1e-12f : p);
-                if(db < -60.f) db = -60.f; else if(db > 24.f) db = 24.f;
-                int   q  = (int)(db < 0.f ? db - 0.5f : db + 0.5f);
-                off += snprintf(buf + off, sizeof buf - off, "%s%d", (i > base) ? "," : "", q);
-            }
-            hw.PrintLine("%s", buf);
-        }
-        return;
-    }
-    if(strcmp(line, "irfreq") == 0)   // 24-pt log-magnitude of the loaded IR -> studio body-IR overlay
-    {
-        // Direct DFT at 24 log-spaced freqs (20 Hz..20 kHz) over the loaded taps, via a per-freq phasor
-        // (no per-tap trig). Foreground one-shot (~ms) -- the audio callback uses g_convolver, not g_ir_buf.
-        // Integer dB clamped [-60,24] keeps the whole reply inside the 128-byte logger line.
-        if(!g_ir_active || g_ir_len <= 0) { hw.PrintLine("irfreq n=0"); return; }
-        const int   N  = 24;          // display points, log-spaced 20 Hz..20 kHz
-        const int   M  = 8;           // sub-freqs per point: 1-octave POWER average smooths the raw comb
-        const float fs = 48000.f;
-        char buf[128];
-        int  off = snprintf(buf, sizeof buf, "irfreq n=%d db=", N);
-        for(int i = 0; i < N; i++)
-        {
-            float fc   = 20.f * powf(1000.f, (float)i / (float)(N - 1));
-            float psum = 0.f;
-            for(int m = 0; m < M; m++)
-            {
-                float frac = (float)m / (float)(M - 1) - 0.5f;   // -0.5..+0.5
-                float f    = fc * powf(2.f, frac * 0.5f);        // 1/2-octave band: smooths the comb, keeps character
-                float w    = 6.2831853f * f / fs;
-                float c = cosf(w), s = -sinf(w);                 // phasor step exp(-j w)
-                float cr = 1.f, ci = 0.f, ar = 0.f, ai = 0.f;
-                for(int n = 0; n < g_ir_len; n++)
-                {
-                    float h = g_ir_buf[n];
-                    ar += h * cr; ai += h * ci;
-                    float nr = cr * c - ci * s;
-                    ci = cr * s + ci * c;
-                    cr = nr;
-                }
-                psum += ar * ar + ai * ai;                       // sum power, not magnitude
-            }
-            float db = 10.f * log10f(psum < 1e-12f ? 1e-12f : psum / (float)M); // power -> 10log10
-            if(db < -60.f) db = -60.f; else if(db > 24.f) db = 24.f;
-            int   q  = (int)(db < 0.f ? db - 0.5f : db + 0.5f);
-            off += snprintf(buf + off, sizeof buf - off, "%s%d", i ? "," : "", q);
-        }
-        hw.PrintLine("%s", buf);
         return;
     }
     if(strncmp(line, "bklevel ", 8) == 0)
@@ -3384,31 +3601,40 @@ static void HandleCommand(const char* line)
         return;
     }
 
+    if(strcmp(line, "crash") == 0)   // the kept boot crash record (the boot print is usually missed)
+    {
+        CrashPrintKept();
+        return;
+    }
     if(strcmp(line, "dump") == 0)
     {
-        dsp_chain_command("dump");        // in/eq/comp/out, as before
-        hw.PrintLine("--- board (not in dsp_chain) ---");
-        hw.PrintLine("    preset      = %s  [%d/%d]",
-                     g_preset_count > 0 ? dsp_chain_preset_name(g_preset_idx) : "-",
-                     g_preset_idx + 1, g_preset_count);
-        hw.PrintLine("    ir          = %s%s (%d taps)",
-                     g_ir_active ? "" : "!", g_ir_active ? g_ir_name : "none", g_ir_len);
-        hw.PrintLine("    ir.dry      = %6.2f    [0..1]  HP 2.5 kHz dry blend (0 = pure IR)",
-                     (double)g_ir_dry);
-        // ⚠ ir.norm + comp.auto are PRESET keys (unity gain staging) the chain dump can't see; reported here
-        // so a dumped preset is complete — the studio's Save preset composes from this and dropped them before.
-        hw.PrintLine("    ir.norm     = %6d    [0..1]  IR normalised to 0 dB in-band (x%.4f applied)",
-                     g_ir_norm ? 1 : 0, (double)g_ir_norm_applied);
-        hw.PrintLine("    comp.auto   = %6d    [0..1]  comp auto-makeup (fixed comp.makeup ignored)",
-                     dsp_chain_comp_auto() ? 1 : 0);
-        hw.PrintLine("    byp.level   = %6.2f    [0..8]  bypass make-up (1.00 = true unity)",
-                     (double)dsp_chain_byp_level());
+        // ⚠ Per channel: the chain's own stages, then the board-level keys the chain cannot see. Keys
+        // match presets.txt so a dumped value is copy-ready (the studio's Save composes from this).
+        for(int ch = 0; ch < TT_N_CH; ch++)
+        {
+            const char    L = dsp_chain_ch_letter(ch);
+            const ChanIr& c = g_irc[ch];
+            const int     i = g_preset_idx[ch];
+            dsp_chain_command(ch == CH_B ? "b.dump" : "a.dump");
+            hw.PrintLine("--- CH %c board ---", L - 32);
+            hw.PrintLine("    %c.preset    = %s  [%d/%d]  kind=%s", L,
+                         (g_preset_count > 0 && i >= 0) ? dsp_chain_preset_name(i) : "-", i + 1, g_preset_count,
+                         dsp_chain_kind_name(dsp_chain_kind(ch)));
+            hw.PrintLine("    %c.ir        = %s%s (%d taps)", L, c.active ? "" : "!", c.active ? c.name : "none", c.len);
+            hw.PrintLine("    %c.ir.dry    = %6.2f    [0..1]  HP 2.5 kHz dry blend (0 = pure IR)", L, (double)c.dry);
+            hw.PrintLine("    %c.ir.norm   = %6d    [0..1]  IR normalised to 0 dB in-band (x%.4f applied)", L,
+                         c.norm ? 1 : 0, (double)c.norm_applied);
+            hw.PrintLine("    %c.comp.auto = %6d    [0..1]  comp auto-makeup", L, dsp_chain_comp_auto(ch) ? 1 : 0);
+            hw.PrintLine("    %c.byp.level = %6.2f    [0..8]  bypass make-up (1.00 = true unity)", L,
+                         (double)dsp_chain_byp_level(ch));
+        }
+        hw.PrintLine("--- board ---");
         hw.PrintLine("    bk.level    = %6.2f    [0..2]  backing bed", (double)backing_level());
         hw.PrintLine("    lp.level    = %6.2f    [0..2]  looper playback", (double)looper_level());
-        hw.PrintLine("    ch2gain     = %6.3f    [0..4]  CH B input gain (USB ch4/5 + meter)", (double)g_ch2_gain);
-        hw.PrintLine("    pga         = %6d dB  (no HW gain on TAC5242 -- stub)", app_pga_db());
-        hw.PrintLine("    bypass=%s  tuner=%s  phantom=%s", g_dsp_bypass ? "on" : "off",
-                     g_tuner_on ? "on" : "off", g_phantom_on ? "on" : "off");
+        hw.PrintLine("    heap        = %lu / %lu B  (D2 SRAM high-water: 2 convolvers + CH B FX)",
+                     (unsigned long)HeapUsed(), (unsigned long)(kHeapLimit - 0x30008000u));
+        hw.PrintLine("    bypass=%s  tuner=%s  phantom=%s  focus=%c", g_dsp_bypass ? "on" : "off",
+                     g_tuner_on ? "on" : "off", g_phantom_on ? "on" : "off", dsp_chain_ch_letter(g_focus));
         return;
     }
 
@@ -3439,7 +3665,10 @@ static void PrintFullReport()
                  (unsigned long)g_cb_count, (unsigned long)g_clips,
                  g_dsp_bypass ? "BYPASS" : "ENGAGED");
     hw.PrintLine("  [6] SD/preset  : %s", g_sd_status);
-    hw.PrintLine("  [6] IR         : %s (%d taps)", g_ir_active ? g_ir_name : "none loaded", g_ir_len);
+    CrashPrintKept();   // why the last reset happened (watchdog/fault record kept from boot)
+    for(int ch = 0; ch < TT_N_CH; ch++)
+        hw.PrintLine("  [6] CH %c IR    : %s (%d taps)", ch == CH_B ? 'B' : 'A',
+                     g_irc[ch].active ? g_irc[ch].name : "none loaded", g_irc[ch].len);
     hw.PrintLine("  ⚠ audio tests need the 9 V JACK. On USB the rail sits ~4.9 V and the");
     hw.PrintLine("    op-amp daughter is outside its common-mode range.");
     hw.PrintLine("  encoder: hold 2 s = stats (cpu, clips, ring) · hold 5 s = DFU · held at POWER-UP = USB drive");
@@ -3710,9 +3939,11 @@ int main(void)
     else
     {
         i2c_ok = ScanI2c(i2c);
-        HpAmpApply();                       // bring up the TPA6130A2 headphone monitor (bus up, OLED or not)
-        hw.PrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 (`hpvol`/`hp` to adjust)",
-                     g_hp_on ? "dual-mono ON" : "off", g_hp_vol);
+        // bring up the TPA6130A2 headphone monitor (bus up, OLED or not) -- verified, see HpAmpVerify
+        const bool hp_ok = HpAmpApplyVerified(5);
+        hw.PrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 %s (`hpvol`/`hp` to adjust)",
+                     g_hp_on ? "dual-mono ON" : "off", g_hp_vol,
+                     hp_ok ? "verified" : "!! NOT VERIFIED -- rechecked after boot");
     }
     hw.PrintLine("  %s", i2c_ok ? "PASS" : "FAIL");
     g_i2c_ok = i2c_ok;
@@ -3742,7 +3973,8 @@ int main(void)
     // pulldown already holds it off; this makes it explicit and gives `phantom on|off` a handle.
     g_phantom_en.Init(tt::P(tt::kPhantomEn), GPIO::Mode::OUTPUT);
     g_phantom_en.Write(false);
-    hw.PrintLine("  phantom 48V enable (D26) driven LOW -- OFF (use `phantom on`, NO dynamic/ribbon mic)");
+    g_phantom_ready = true;
+    hw.PrintLine("  phantom 48V enable (D26) driven LOW -- OFF until a CH B voice/ref preset with phantom: on");
 
     g_enc.Init(tt::P(tt::kEncA), tt::P(tt::kEncB), tt::P(tt::kEncSw));
 
@@ -3818,8 +4050,9 @@ int main(void)
     hw.SetAudioBlockSize(kBlock);
 
     // ⚠ Unity output level and global bypass ON: complete passthrough at boot, by design.
-    dsp_chain_init(48000.f, 1.0f);
-    biquad_highpass(&g_dry_hp, 48000.f, 2500.f, 0.707f);   // dry-blend high-pass (see g_ir_dry)
+    dsp_chain_init(48000.f);
+    for(int ch = 0; ch < TT_N_CH; ch++)
+        biquad_highpass(&g_irc[ch].dry_hp, 48000.f, 2500.f, 0.707f);   // dry-blend high-pass (ChanIr::dry)
     g_dsp_bypass = true;
 
     // ── SOF-lock Phase 1: trim the audio clock to TRUE 48 kHz ─────────────────────────────────────
@@ -3896,39 +4129,9 @@ int main(void)
             if(pr && g_preset_count > 0)
                 dsp_chain_install_presets(pr, g_preset_count);
 
-            { bool cg_set = false; float cg = tt_store_ch2gain(&cg_set);
-              if(cg_set) { g_ch2_gain = cg; hw.PrintLine("  CH B input gain (config) = %.3f", (double)cg); } }
-            // CH B into the MAIN mix at power-on (config `ch2mon`) -- so it is heard on the out jack + HP and
-            // lands in SD recordings without typing `ch2mon` each boot. Unset = 0 = off, as before.
-            { bool cm_set = false; float cm = tt_store_ch2mon(&cm_set);
-              if(cm_set) { g_ch2_mon = cm; hw.PrintLine("  CH B -> main mix (config ch2mon) = %.3f", (double)cm); } }
-
-            // Pick the boot preset, falling back to the FIRST one if the name is not found --
-            // a config naming a preset that does not exist should not mean no preset at all.
-            const char* boot = tt_store_boot_preset();
-            int         idx  = (boot && *boot) ? dsp_chain_find_preset(boot) : 0;
-            if(idx < 0)
-            {
-                hw.PrintLine("  boot_preset \"%s\" not found -- using the first", boot);
-                idx = 0;
-            }
-
-            if(g_preset_count > 0)
-            {
-                dsp_chain_load_preset(idx);
-                g_preset_idx = idx;
-                hw.PrintLine("  preset: %s", dsp_chain_preset_name(idx));
-                snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), using \"%s\"",
-                         g_preset_count, dsp_chain_preset_name(idx));
-
-                // ⚠ Loading a preset sets stage enables, but global bypass still overrides them --
-                // boot stays passthrough by design. The footswitch is what engages it.
-                const char* ir = dsp_chain_preset_ir(idx);
-                if(ir && *ir)
-                    g_ir_active = LoadIr(ir);
-                else
-                    hw.PrintLine("  preset names no IR");
-            }
+                    // ⚠ Loading presets sets stage enables, but global bypass still overrides them -- boot stays
+            // passthrough by design. The footswitch is what engages it.
+            LoadBootPresets();
         }
         else
         {
@@ -3945,22 +4148,28 @@ int main(void)
     }
     // Back from a studio Sync? Restore the preset + bypass the player had before it (see ResumeSave).
     {
-        char rname[40];
+        char rname[TT_N_CH][40];
         bool rbyp = true;
-        if(ResumeTake(rname, sizeof(rname), &rbyp))
+        if(ResumeTake(rname, &rbyp))
         {
-            const int ri = (rname[0] && g_preset_count > 0) ? dsp_chain_find_preset(rname) : -1;
-            if(ri >= 0)
+            bool restored_a = false;
+            for(int ch = 0; ch < TT_N_CH; ch++)
             {
-                if(ri != g_preset_idx)
-                    SelectPreset(ri);    // audio-safe: audio is already running here
-                g_dsp_bypass = rbyp;
-                g_oled_dirty = true;
-                hw.PrintLine("  back from Sync: restored preset \"%s\", bypass %s", rname, rbyp ? "ON" : "off");
+                const int ri = (rname[ch][0] && g_preset_count > 0) ? dsp_chain_find_preset(rname[ch]) : -1;
+                if(ri >= 0 && dsp_chain_preset_fits(ch, ri))
+                {
+                    if(ri != g_preset_idx[ch])
+                        SelectPreset(ch, ri);    // audio-safe: audio is already running here
+                    if(ch == CH_A) restored_a = true;
+                    hw.PrintLine("  back from Sync: CH %c restored \"%s\"", ch == CH_B ? 'B' : 'A', rname[ch]);
+                }
+                else if(rname[ch][0])
+                    hw.PrintLine("  back from Sync: CH %c preset \"%s\" is gone -- staying on the boot preset",
+                                 ch == CH_B ? 'B' : 'A', rname[ch]);
             }
-            else
-                hw.PrintLine("  back from Sync: preset \"%s\" is gone from the card -- staying on boot_preset, BYPASSED",
-                             rname);
+            g_dsp_bypass = restored_a ? rbyp : true;   // CH A gone -> BYPASSED, as before
+            g_oled_dirty = true;
+            hw.PrintLine("  back from Sync: bypass %s", g_dsp_bypass ? "ON" : "off");
         }
         else
             hw.PrintLine("  ⚠ chain stays BYPASSED at boot. Bypass footswitch toggles it.");
@@ -3997,12 +4206,32 @@ int main(void)
     // on a slow boot. From here a foreground hang >8 s resets the board (and the breadcrumb names it).
     WatchdogStart();
 
+    // HP amp re-check for the first seconds of play: if its rail/POR lagged the boot-time write, the
+    // config is re-applied (and said so) instead of leaving the headphones silent. See HpAmpVerify.
+    uint32_t hp_check_next = System::GetNow() + 500;
+    int      hp_checks     = 6;
+
     while(true)
     {
         WatchdogKick();            // foreground alive -> pet the dog
         CrashPhase(PH_IDLE);       // breadcrumb: nothing risky in progress
+        g_loop_iter++;             // StallCheckTick: the foreground made a pass
+        CRUMB();
         uint32_t t = System::GetNow();
 
+        CRUMB();
+        if(hp_checks > 0 && g_i2c_ok && (int32_t)(t - hp_check_next) >= 0)
+        {
+            hp_checks--;
+            hp_check_next = t + 500;
+            if(!HpAmpVerify())
+            {
+                const bool ok = HpAmpApplyVerified(3);
+                hw.PrintLine("  HP amp lost its config -- re-applied: %s", ok ? "verified" : "!! still not verified");
+            }
+        }
+
+        CRUMB();
         // ---- FOOTSWITCHES ------------------------------------------------------------------------------
         // Edges + tap/hold/long-hold for BOTH switches first, so the two-foot chord can be judged before
         // either switch's own action runs.
@@ -4053,6 +4282,7 @@ int main(void)
         static bool     chord_done    = false;      // the toggle fired for this gesture
         static uint32_t chord_at      = 0;
         const bool      both_down     = ev[0].down && ev[1].down;
+        CRUMB();
         if(both_down && !chord_lock)
         {
             chord_lock = true;
@@ -4070,6 +4300,7 @@ int main(void)
                 looper_unpress();                   // the right press that began the chord drove the looper
             left_flipped = false;
         }
+        CRUMB();
         if(chord_lock)
         {
             for(size_t i = 0; i < kNumInputs; i++)
@@ -4109,7 +4340,7 @@ int main(void)
                             g_oled_dirty = true;
                             hw.PrintLine("  >> DSP %s%s",
                                          g_dsp_bypass ? "BYPASSED" : "ENGAGED",
-                                         (!g_dsp_bypass && g_ir_active) ? " (with IR)" : "");
+                                         (!g_dsp_bypass && g_irc[CH_A].active) ? " (with IR)" : "");
                         }
                         break;
                     case SongState::Select:
@@ -4178,6 +4409,7 @@ int main(void)
         // terminal, so the boot report may already have scrolled past -- or never been seen at all
         // if the board was powered from the 9 V jack. This makes the state observable whenever a
         // console is attached, instead of only in the first second after reset.
+        CRUMB();
         if(g_heartbeat && t - last_report >= 5000)
         {
             last_report = t;
@@ -4237,6 +4469,7 @@ int main(void)
 
         }
 
+        CRUMB();
         // ---- HOLD THE ENCODER SWITCH FOR 2 s TO ENTER DFU ----
         //
         // ⚠ This is not just convenience. The Daisy is UNDER-MOUNTED on the main board, so its BOOT
@@ -4248,6 +4481,7 @@ int main(void)
         // with no button-press dance at all.
         // ⚠ Refill the backing ring from the foreground, never the audio callback: it reads the SD
         // card, which blocks. SERVICE_BUDGET_US caps how long it may spend per pass.
+        CRUMB();
         if(g_cmd_ready)
         {
             HandleCommand(g_cmd);
@@ -4282,12 +4516,13 @@ int main(void)
         }
 
         // Commit a deferred preset change once the encoder has settled.
+        CRUMB();
         if(g_preset_pending >= 0 && (t - g_preset_moved_at) >= kPresetSettleMs)
         {
             int want = g_preset_pending;
             g_preset_pending = -1;
-            if(want != g_preset_idx)
-                SelectPreset(want);
+            if(want != g_preset_idx[g_preset_pending_ch])
+                SelectPreset(g_preset_pending_ch, want);
             g_oled_dirty = true;
         }
 
@@ -4305,6 +4540,7 @@ int main(void)
         // Card-detect watch: (re-)enumerate SD content on insert, drop it on removal. Edge-triggered +
         // rate-limited. ReloadCard blocks and re-inits the convolver (a brief dropout, like a preset
         // switch) -- fine, since a card is inserted at setup, not mid-song.
+        CRUMB();
         if((int32_t)(t - cd_next) >= 0)
         {
             cd_next = t + 400;
@@ -4331,6 +4567,7 @@ int main(void)
         FsendPump();   // async file->host transfer: at most kFsendPerPass lines/pass, only while TX idle
 
         // Drain the tuner buffer here, where a few hundred microseconds costs nothing.
+        CRUMB();
         if(g_tuner_on)
         {
             // ⚠ Stamped every iteration, not per render: the blank decision should not depend on
@@ -4361,6 +4598,7 @@ int main(void)
         // footswitch to do its actual job -- cycling presets on a footswitch was always a stopgap.
         // ⚠ BRACES MATTER HERE. A dangling `g_oled_dirty = true;` outside the else-if made the
         // display flush on EVERY loop pass, which was worse than the timer it replaced.
+        CRUMB();
         if(g_enc_watch)
         {
             static uint8_t  last_raw = 0xff;
@@ -4378,12 +4616,14 @@ int main(void)
 
         int32_t inc = g_enc_delta;
         g_enc_delta = 0;
+        CRUMB();
         if(inc != 0 && g_enc_dbg)
             hw.PrintLine("  enc %+ld  (total %ld)", (long)inc, (long)g_enc_total);
 
         // Switch-down time, shared by QUICK VOLUME (below) and the hold/click handling after it.
         static uint32_t sw_down_at = 0;
         const bool      sw_now     = g_enc.Pressed();
+        CRUMB();
         if(sw_now && sw_down_at == 0)
             sw_down_at = t;
 
@@ -4391,6 +4631,7 @@ int main(void)
         // (2026-12-06: picking a take leaves you in the menu, and HP volume must be reachable there).
         // In the menu a PLAIN turn still navigates; only press+turn (or a turn while the overlay is
         // up) goes to the volume, and that press is consumed, so it never selects the menu row.
+        CRUMB();
         if(inc != 0 && !g_stats_screen && (sw_now || g_quick != QUICK_OFF))
         {
             g_menu_at = t;                      // volume activity keeps an open menu from timing out
@@ -4411,6 +4652,7 @@ int main(void)
             inc = 0;
         }
 
+        CRUMB();
         if(inc != 0)
         {
             // ⚠ APPLY EVERY ACCUMULATED DETENT, not just one. The callback banks each detent into
@@ -4424,7 +4666,8 @@ int main(void)
             }
             else if(g_in_menu)
             {
-                g_menu_at = t;                     // activity: restart the idle timeout
+                g_menu_at     = t;                 // activity: restart the idle timeout
+                g_menu_turned = true;              // a turn means the next click is NOT a double-click
                 int dir   = inc > 0 ? 1 : -1;
                 int steps = inc > 0 ? inc : -inc;
                 if(steps > 16)
@@ -4445,10 +4688,19 @@ int main(void)
             }
             else if(g_preset_count > 0)
             {
-                int nx = (g_preset_pending >= 0 ? g_preset_pending : g_preset_idx) + (int)inc;
-                while(nx < 0)                nx += g_preset_count;
-                while(nx >= g_preset_count)  nx -= g_preset_count;
-                g_preset_pending  = nx;
+                // Step through the FOCUSED channel's presets only (CH A skips voice/ref). Each detent
+                // moves to the next preset that channel can run, wrapping.
+                int nx = (g_preset_pending >= 0 ? g_preset_pending : g_preset_idx[g_focus]);
+                if(nx < 0) nx = 0;
+                const int dir = inc > 0 ? 1 : -1;
+                for(int k = (int)(inc > 0 ? inc : -inc); k > 0; k--)
+                    for(int guard = 0; guard < g_preset_count; guard++)
+                    {
+                        nx = (nx + dir + g_preset_count) % g_preset_count;
+                        if(dsp_chain_preset_fits(g_focus, nx)) break;
+                    }
+                g_preset_pending    = nx;
+                g_preset_pending_ch = g_focus;
                 g_preset_moved_at = t;
             }
             g_oled_dirty = true;
@@ -4458,6 +4710,7 @@ int main(void)
         static int      hold_tenths = -1;
         static bool     was_held    = false;
         bool            sw_held     = sw_now;
+        CRUMB();
         if(sw_held)
         {
             if(!was_held)
@@ -4582,8 +4835,20 @@ int main(void)
                 else if(!g_in_menu)
                 {
                     menu_open();                 // short click from HOME opens the menu
-                    g_oled_dirty = true;
-                    g_in_menu    = true;
+                    g_oled_dirty     = true;
+                    g_in_menu        = true;
+                    g_menu_opened_at = t;
+                    g_menu_turned    = false;
+                }
+                else if(!g_menu_turned && (t - g_menu_opened_at) < kDblClickMs)
+                {
+                    // ⚠ DOUBLE-CLICK: close the menu again and flip the channel focus. See kDblClickMs.
+                    g_in_menu        = false;
+                    g_focus          = (g_focus == CH_A) ? CH_B : CH_A;
+                    g_preset_pending = -1;       // a half-turned preset belonged to the other channel
+                    g_oled_dirty     = true;
+                    hw.PrintLine("  >> focus CH %c (%s)", g_focus == CH_B ? 'B' : 'A',
+                                 dsp_chain_kind_name(dsp_chain_kind(g_focus)));
                 }
                 else
                 {
@@ -4599,6 +4864,7 @@ int main(void)
         }
 
         // QUICK VOLUME idle timeout -> back to whatever screen was underneath.
+        CRUMB();
         if(g_quick != QUICK_OFF && !sw_now && (int32_t)(t - g_quick_at) >= (int32_t)kQuickIdleMs)
         {
             g_quick      = QUICK_OFF;
@@ -4626,12 +4892,14 @@ int main(void)
         // billion and the menu bounced straight home the moment the knob was touched -- the exact
         // opposite of what activity is supposed to do. The signed cast means a future slip cannot
         // resurrect that: a negative age reads as negative, not as enormous.
+        CRUMB();
         if(g_in_menu && (int32_t)(t - g_menu_at) >= (int32_t)kMenuIdleMs)
         {
             g_in_menu    = false;
             g_oled_dirty = true;
         }
 
+        CRUMB();
         if(g_stats_screen)
         {
             if(g_oled_dirty || (t - last_oled) >= 500)
@@ -4700,6 +4968,7 @@ int main(void)
             OledHome();
         }
 
+        CRUMB();
         if(t - last_blink >= 1000)
         {
             last_blink = t;
