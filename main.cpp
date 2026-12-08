@@ -44,13 +44,57 @@ extern const Diskio_drvTypeDef tt_sd_driver;
 #include <cstring>
 #include <strings.h>   // strcasecmp
 #include <cstdlib>
+#include <cstdarg>
 
 // ---------------------------------------------------------------------------------------------
-// printf → USB console. dsp_chain.cpp (shared with the Pico) reports through printf; on the Pico
-// that is the UART, here newlib's default _write is a stub that drops everything -- so `dump`,
-// `eq.hi_gain 2` etc. changed the chain and printed nothing (found 2026-09-18). Route stdout to
-// the same CDC logger PrintLine() uses, a line at a time so the terminal gets CR LF.
-// ⚠ Foreground only: the logger is not interrupt-safe, and neither is anything that printf()s.
+// ⚠⚠ CONSOLE OUTPUT NEVER BLOCKS (2026-12-08) -- the cause of the watchdog resets.
+// libDaisy's Logger switches to BLOCKING after its first two successful sends
+// (Logger::TransmitBuf -> TransmitSync = `while(!Transmit()) {}`, no timeout). If the Mac is not
+// draining the CDC port at that moment -- studio restarting, USB re-enumerating, port closed -- ANY
+// PrintLine spins forever: the foreground freezes, audio (an ISR) plays on, the IWDG resets. Six hangs
+// on 2026-12-07/08 during preset changes (which print several lines); the TIM7 PC sampler caught it
+// in LoggerImpl::Transmit called from TransmitSync.
+// So every console line goes through TtPrintLine: wait at most kConWaitUs for the CDC TX to be free,
+// then DROP the line and fail fast (one try per line) until a send succeeds again. `constat` shows drops.
+// ⚠ Do not call hw.PrintLine / daisy::Logger directly anywhere -- it reintroduces the hang.
+// ⚠ Foreground only (not reentrant, and the wait polls).
+extern "C" uint8_t  CDC_Transmit_FS(uint8_t* buf, uint16_t len);
+extern "C" uint32_t tt_shim_now_us(void);
+static constexpr uint32_t kConWaitUs = 20000;     // a healthy host drains a line in ~1 ms
+static char     g_con_buf[2][512];                // double-buffered: CDC keeps reading the buffer after OK
+static int      g_con_w        = 0;
+static bool     g_con_stalled  = false;
+static uint32_t g_con_dropped  = 0, g_con_stalls = 0, g_con_sent = 0;
+static void ConSend(int n)
+{
+    uint8_t* b = (uint8_t*)g_con_buf[g_con_w];
+    if(CDC_Transmit_FS(b, (uint16_t)n) == 0) { g_con_w ^= 1; g_con_stalled = false; g_con_sent++; return; }
+    if(g_con_stalled) { g_con_dropped++; return; }   // host not reading: don't wait again per line
+    const uint32_t t0 = tt_shim_now_us();
+    while(tt_shim_now_us() - t0 < kConWaitUs)
+        if(CDC_Transmit_FS(b, (uint16_t)n) == 0) { g_con_w ^= 1; g_con_sent++; return; }
+    g_con_stalled = true;
+    g_con_stalls++;
+    g_con_dropped++;
+}
+static void TtPrintLine(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void TtPrintLine(const char* fmt, ...)
+{
+    char*   b   = g_con_buf[g_con_w];
+    const int cap = (int)sizeof(g_con_buf[0]) - 2;
+    va_list va;
+    va_start(va, fmt);
+    int n = vsnprintf(b, (size_t)cap + 1, fmt, va);
+    va_end(va);
+    if(n < 0) n = 0;
+    if(n > cap) n = cap;
+    b[n++] = '\r';
+    b[n++] = '\n';
+    ConSend(n);
+}
+
+// printf → USB console. dsp_chain.cpp (shared with the Pico) reports through printf; newlib's default
+// _write is a stub here (found 2026-09-18). Route stdout a line at a time through TtPrintLine.
 extern "C" int _write(int fd, const char* buf, int len)
 {
     static char line[160];
@@ -62,7 +106,7 @@ extern "C" int _write(int fd, const char* buf, int len)
         if(c == '\n' || n == (int)sizeof(line) - 1)
         {
             line[n] = 0;
-            daisy::Logger<daisy::LOGGER_INTERNAL>::PrintLine("%s", line);
+            TtPrintLine("%s", line);
             n = 0;
             if(c != '\n') line[n++] = c;
         }
@@ -646,12 +690,12 @@ static void TunerAccept(const TunerResult& r, uint32_t now)
 {
     if(!r.valid)
     {
-        if(g_tune_dbg) hw.PrintLine("  tun REJECT invalid (below gate %.4f?)", (double)tuner_min_rms());
+        if(g_tune_dbg) TtPrintLine("  tun REJECT invalid (below gate %.4f?)", (double)tuner_min_rms());
         return;                                  // ⚠ hold the last reading; do not blank
     }
     if(r.freq_hz < kTunerLoHz || r.freq_hz > kTunerHiHz)
     {
-        if(g_tune_dbg) hw.PrintLine("  tun REJECT band %.1f Hz", (double)r.freq_hz);
+        if(g_tune_dbg) TtPrintLine("  tun REJECT band %.1f Hz", (double)r.freq_hz);
         return;                                  // ⚠ subharmonic or junk -- see kTunerLoHz
     }
 
@@ -660,16 +704,16 @@ static void TunerAccept(const TunerResult& r, uint32_t now)
         if(r.midi != g_tune_cand)
         {
             g_tune_cand = r.midi; g_tune_cand_n = 1;
-            if(g_tune_dbg) hw.PrintLine("  tun cand %s%d (%.1f Hz) n=1", r.name, r.octave, (double)r.freq_hz);
+            if(g_tune_dbg) TtPrintLine("  tun cand %s%d (%.1f Hz) n=1", r.name, r.octave, (double)r.freq_hz);
             return;
         }
         if(++g_tune_cand_n < kNoteConfirm)
         {
-            if(g_tune_dbg) hw.PrintLine("  tun cand n=%d", g_tune_cand_n);
+            if(g_tune_dbg) TtPrintLine("  tun cand n=%d", g_tune_cand_n);
             return;
         }
         g_tune_shown = r;                        // confirmed: snap, do not glide
-        if(g_tune_dbg) hw.PrintLine("  tun SNAP  %s%d %.1f Hz %+.1f c", r.name, r.octave,
+        if(g_tune_dbg) TtPrintLine("  tun SNAP  %s%d %.1f Hz %+.1f c", r.name, r.octave,
                                     (double)r.freq_hz, (double)r.cents);
     }
     else
@@ -690,7 +734,7 @@ static void TunerAccept(const TunerResult& r, uint32_t now)
         g_tune_shown.cents   += a * (r.cents - g_tune_shown.cents);
         g_tune_shown.freq_hz += a * (r.freq_hz - g_tune_shown.freq_hz);
         g_tune_shown.clarity  = r.clarity;
-        if(g_tune_dbg) hw.PrintLine("  tun track %s%d raw %+.1f -> shown %+.1f c  clar %.2f a=%.2f",
+        if(g_tune_dbg) TtPrintLine("  tun track %s%d raw %+.1f -> shown %+.1f c  clar %.2f a=%.2f",
                                     r.name, r.octave, (double)r.cents,
                                     (double)g_tune_shown.cents, (double)r.clarity, (double)a);
     }
@@ -1022,7 +1066,7 @@ static const char* BoardName(DaisySeed::BoardVersion v)
 static bool CheckBoard()
 {
     auto v = hw.CheckBoardVersion();
-    hw.PrintLine("  detected: %s", BoardName(v));
+    TtPrintLine("  detected: %s", BoardName(v));
     return v == DaisySeed::BoardVersion::DAISY_SEED_3;
 }
 
@@ -1042,7 +1086,7 @@ static bool ScanI2c(I2CHandle& i2c)
         // without writing a register. libDaisy takes 7-BIT addresses and shifts internally.
         if(i2c.TransmitBlocking(addr, nullptr, 0, 10) == I2CHandle::Result::OK)
         {
-            hw.PrintLine("  responder at 0x%02X%s",
+            TtPrintLine("  responder at 0x%02X%s",
                          addr,
                          addr == tt::kOledI2cAddr ? "   <- OLED, as expected" : "");
             found++;
@@ -1052,15 +1096,15 @@ static bool ScanI2c(I2CHandle& i2c)
     }
 
     if(found == 0)
-        hw.PrintLine("  NOTHING on the bus.");
+        TtPrintLine("  NOTHING on the bus.");
     if(!saw_target)
     {
         // 0x3D is the same display with DC strapped high instead of low — a wrong-rail jumper,
         // not a dead module. Worth calling out by name so it is not mistaken for a bus fault.
-        hw.PrintLine("  0x%02X did not answer.", tt::kOledI2cAddr);
-        hw.PrintLine("  If 0x3D answered, the DC strap went to +3V3D instead of ground.");
-        hw.PrintLine("  If nothing answered, check the row 19 (GND) and row 20 (VCC) jumpers first");
-        hw.PrintLine("  -- they are the only OLED pins needing a cut AND a jumper.");
+        TtPrintLine("  0x%02X did not answer.", tt::kOledI2cAddr);
+        TtPrintLine("  If 0x3D answered, the DC strap went to +3V3D instead of ground.");
+        TtPrintLine("  If nothing answered, check the row 19 (GND) and row 20 (VCC) jumpers first");
+        TtPrintLine("  -- they are the only OLED pins needing a cut AND a jumper.");
     }
     return saw_target;
 }
@@ -1137,7 +1181,7 @@ static bool           g_phantom_want  = false; // CH B's preset asks for 48 V (p
 static void PhantomSet(bool on)
 {
     if(on != g_phantom_on)
-        hw.PrintLine("  phantom 48V -> %s", on ? "ON  (condenser only -- NO dynamic/ribbon mic!)" : "off");
+        TtPrintLine("  phantom 48V -> %s", on ? "ON  (condenser only -- NO dynamic/ribbon mic!)" : "off");
     g_phantom_on = on;
     if(g_phantom_ready)
         g_phantom_en.Write(on);
@@ -1195,13 +1239,13 @@ static bool TestSd()
         cd.Init(tt::P(tt::kSdCd), GPIO::Mode::INPUT, GPIO::Pull::PULLUP);
         System::Delay(10);
         g_sd_cd = cd.Read();
-        hw.PrintLine("  card detect (D%d): %s", tt::kSdCd, g_sd_cd ? "HIGH" : "LOW");
+        TtPrintLine("  card detect (D%d): %s", tt::kSdCd, g_sd_cd ? "HIGH" : "LOW");
         sd_set_verbose(true);                    // prints type / size / bus width / divider
         const bool ok = sd_init();
         sd_set_verbose(false);
         g_sd_r1 = ok ? 0x01 : 0xFF;              // keep `status` semantics: 0x01 = card alive
         if(!ok)
-            hw.PrintLine("  SDMMC identify FAILED (err=0x%08lX) -- no card, or try SD_SDMMC_DIV=8 / SD_SDMMC_1BIT=1",
+            TtPrintLine("  SDMMC identify FAILED (err=0x%08lX) -- no card, or try SD_SDMMC_DIV=8 / SD_SDMMC_1BIT=1",
                          (unsigned long)sd_last_error());
         return ok;
     }
@@ -1214,7 +1258,7 @@ static bool TestSd()
     System::Delay(10);                          // settle the pull-ups before the first read
 
     g_sd_cd = sd_cd.Read();
-    hw.PrintLine("  card detect (D%d): %s", tt::kSdCd, g_sd_cd ? "HIGH" : "LOW");
+    TtPrintLine("  card detect (D%d): %s", tt::kSdCd, g_sd_cd ? "HIGH" : "LOW");
 
     // Power-up: >=74 clocks with CS HIGH and MOSI high, before the card will talk at all.
     sd_cs.Write(true);
@@ -1237,16 +1281,16 @@ static bool TestSd()
     SdByte(0xFF);                               // release: the card needs a clock to let go of MISO
 
     g_sd_r1 = r;
-    hw.PrintLine("  CMD0 response: 0x%02X", r);
+    TtPrintLine("  CMD0 response: 0x%02X", r);
     if(r == 0x01)
         return true;
     if(r == 0x00)
-        hw.PrintLine("  ⚠ ALL ZEROS = MISO stuck low. Meter D%d to GND before suspecting the card.",
+        TtPrintLine("  ⚠ ALL ZEROS = MISO stuck low. Meter D%d to GND before suspecting the card.",
                      tt::kSdMiso);
     else if(r == 0xFF)
-        hw.PrintLine("  no response -- card absent, or CS/SCK/MOSI not reaching the module.");
+        TtPrintLine("  no response -- card absent, or CS/SCK/MOSI not reaching the module.");
     else
-        hw.PrintLine("  unexpected -- card answered but not with idle state.");
+        TtPrintLine("  unexpected -- card answered but not with idle state.");
     return false;
 }
 
@@ -1356,6 +1400,7 @@ enum {
     PH_PRESET      = 4,   // inside SelectPreset (overall)
     PH_CARD_RELOAD = 5,   // full card (re)load on insert
 };
+extern "C" const char* const tt_build_id;   // build_id.c -- unique per link; ELF archived as elf_archive/<id>.elf
 static inline void CrashPhase(uint32_t p);
 #define CRUMB() (RTC->BKP25R = (uint32_t)__LINE__)   // fine breadcrumb -- see StallCheckTick
 static inline void WatchdogKick(void);
@@ -1401,7 +1446,7 @@ static void SongPick(int i)
     if(tt_store_song_type(i) == TT_SONG_LOOPING)
         looper_set_tempo(tt_store_song_bpm(i), tt_store_song_bars(i));
     g_oled_dirty = true;
-    hw.PrintLine("  >> SONG %d/%d %s%s", i + 1, n, tt_store_song_name(i),
+    TtPrintLine("  >> SONG %d/%d %s%s", i + 1, n, tt_store_song_name(i),
                  tt_store_song_type(i) == TT_SONG_LOOPING ? " [looping]" : "");
 }
 
@@ -1412,7 +1457,7 @@ static void SongStartStop(void)
     if(backing_playing())
     {
         backing_stop();
-        hw.PrintLine("  >> song STOP");
+        TtPrintLine("  >> song STOP");
     }
     else
     {
@@ -1424,7 +1469,7 @@ static void SongStartStop(void)
         else
         {
             g_song_msg[0] = 0;
-            hw.PrintLine("  >> song START %s", backing_name(b));
+            TtPrintLine("  >> song START %s", backing_name(b));
         }
     }
     g_oled_dirty = true;
@@ -1448,14 +1493,14 @@ static void SongGo(SongState to)
                 SongPick(g_song_idx);       // arrive on the last song, preset loaded
             else
                 snprintf(g_song_msg, sizeof(g_song_msg), "no songs.txt on card");
-            hw.PrintLine("  >> SONG SELECT (%d song(s))", tt_store_song_count());
+            TtPrintLine("  >> SONG SELECT (%d song(s))", tt_store_song_count());
             break;
         case SongState::Play:
             g_song_msg[0] = 0;
-            hw.PrintLine("  >> SONG PLAY %s", tt_store_song_name(g_song_idx));
+            TtPrintLine("  >> SONG PLAY %s", tt_store_song_name(g_song_idx));
             break;
         case SongState::Off:
-            hw.PrintLine("  >> song mode off");
+            TtPrintLine("  >> song mode off");
             break;
     }
 }
@@ -2024,7 +2069,7 @@ static bool LoadIr(int ch, const char* name)
     CRUMB();
     if(n <= 0)
     {
-        hw.PrintLine("  IR load FAILED: %s (%s)", path, wav_err_str(n));
+        TtPrintLine("  IR load FAILED: %s (%s)", path, wav_err_str(n));
         snprintf(g_sd_status, sizeof(g_sd_status), "IR FAILED %s: %s", path, wav_err_str(n));
         return false;
     }
@@ -2034,12 +2079,12 @@ static bool LoadIr(int ch, const char* name)
     // enough not to be noticed for a while. Refuse rather than play something subtly wrong.
     if(rate != 48000)
     {
-        hw.PrintLine("  IR REJECTED: %s is %lu Hz, need 48000", path, (unsigned long)rate);
+        TtPrintLine("  IR REJECTED: %s is %lu Hz, need 48000", path, (unsigned long)rate);
         snprintf(g_sd_status, sizeof(g_sd_status), "IR REJECTED: %lu Hz not 48k", (unsigned long)rate);
         return false;
     }
     if(avail > (uint32_t)kIrMaxTaps)
-        hw.PrintLine("  ⚠ IR truncated: %lu taps available, using %d", (unsigned long)avail, n);
+        TtPrintLine("  ⚠ IR truncated: %lu taps available, using %d", (unsigned long)avail, n);
 
     // Normalise to 0 dB in-band, if enabled — scales the taps by a constant (changes level, NOT tone shape,
     // so a preset's EQ fit is unaffected; only the level trims re-balance).
@@ -2048,7 +2093,7 @@ static bool LoadIr(int ch, const char* name)
         const float g = IrBandRms(taps, n, 48000.0f);
         c.norm_applied = (g > 1e-6f) ? (1.0f / g) : 1.0f;
         for(int k = 0; k < n; k++) taps[k] *= c.norm_applied;
-        hw.PrintLine("  IR normalised: band-RMS %.3f -> x%.4f (0 dB in-band)", (double)g, (double)c.norm_applied);
+        TtPrintLine("  IR normalised: band-RMS %.3f -> x%.4f (0 dB in-band)", (double)g, (double)c.norm_applied);
     }
     else
         c.norm_applied = 1.0f;
@@ -2057,13 +2102,13 @@ static bool LoadIr(int ch, const char* name)
     CRUMB();
     if(!c.conv.init(kIrHeadBlock, kIrTailBlock, taps, (size_t)n))
     {
-        hw.PrintLine("  convolver init FAILED (out of memory?)");
+        TtPrintLine("  convolver init FAILED (out of memory?)");
         return false;
     }
 
     c.len = n;
     snprintf(c.name, sizeof(c.name), "%s", path);
-    hw.PrintLine("  CH %c IR loaded: %s (%d taps, %lu Hz)", ch == CH_B ? 'B' : 'A', path, n, (unsigned long)rate);
+    TtPrintLine("  CH %c IR loaded: %s (%d taps, %lu Hz)", ch == CH_B ? 'B' : 'A', path, n, (unsigned long)rate);
     snprintf(g_sd_status, sizeof(g_sd_status), "IR ok: %d taps", n);
     return true;
 }
@@ -2136,14 +2181,14 @@ static uint32_t Crc32Update(uint32_t crc, const uint8_t* d, uint32_t n)
 static void FsendStart(const char* path)
 {
     if(g_fsend_active) { f_close(&g_fsend_fil); }
-    if(f_open(&g_fsend_fil, path, FA_READ) != FR_OK) { hw.PrintLine("fsend: open FAILED: %s", path); return; }
+    if(f_open(&g_fsend_fil, path, FA_READ) != FR_OK) { TtPrintLine("fsend: open FAILED: %s", path); return; }
     g_fsend_crc     = 0xFFFFFFFFu;
     g_fsend_w       = 0;
     g_fsend_len     = 0;
     g_fsend_done    = false;
     g_fsend_is_mem  = false;
     g_fsend_active  = true;
-    hw.PrintLine("fbegin %s %lu", path, (unsigned long)f_size(&g_fsend_fil));   // one line, fine to block
+    TtPrintLine("fbegin %s %lu", path, (unsigned long)f_size(&g_fsend_fil));   // one line, fine to block
 }
 
 // Close the file only if that's the source; deactivate. (RAM sources have nothing to close.)
@@ -2162,7 +2207,7 @@ static void FsendStartMem(const uint8_t* mem, uint32_t len, const char* label)
     g_fsend_done    = false;
     g_fsend_is_mem  = true;
     g_fsend_active  = true;
-    hw.PrintLine("fbegin %s %lu", label, (unsigned long)len);
+    TtPrintLine("fbegin %s %lu", label, (unsigned long)len);
 }
 
 // Called every main-loop pass. Sends at most kFsendPerPass lines, and only while CDC TX is idle.
@@ -2177,6 +2222,7 @@ static void FsendPump(void)
             if(CDC_Transmit_FS(g_fsend_buf[g_fsend_w], (uint16_t)g_fsend_len) != 0)
                 return;                       // BUSY: prior transfer still in flight -- keep buf[w], retry
             g_fsend_len = 0;                  // accepted: buf[w] is now the in-flight buffer
+            g_con_stalled = false;            // the host is reading again -> console lines may wait again
             if(g_fsend_done) { FsendFinish(); return; }
             g_fsend_w ^= 1;                   // read next into the OTHER buffer (prior one has finished)
         }
@@ -2232,7 +2278,7 @@ static void ChanBOff(void)
     snprintf(g_irc[CH_B].name, sizeof(g_irc[CH_B].name), "none");
     g_phantom_want = false;
     PhantomSet(false);
-    hw.PrintLine("  >> CH B off");
+    TtPrintLine("  >> CH B off");
 }
 
 // Load preset idx into channel ch. CH A runs inst presets only; CH B runs any kind (its preset sets the
@@ -2247,7 +2293,7 @@ static void SelectPreset(int ch, int idx)
         idx = 0;
     if(!dsp_chain_preset_fits(ch, idx))
     {
-        hw.PrintLine("  ? preset \"%s\" is kind %s -- CH A runs inst presets only",
+        TtPrintLine("  ? preset \"%s\" is kind %s -- CH A runs inst presets only",
                      dsp_chain_preset_name(idx), dsp_chain_kind_name(dsp_chain_preset_kind(idx)));
         return;
     }
@@ -2285,7 +2331,7 @@ static void SelectPreset(int ch, int idx)
         if(!g_phantom_want)
             PhantomSet(false);
         else if(!g_phantom_on)
-            hw.PrintLine("  48V wanted by \"%s\" -- stays OFF until armed (menu 48V row / `phantom on`)",
+            TtPrintLine("  48V wanted by \"%s\" -- stays OFF until armed (menu 48V row / `phantom on`)",
                          dsp_chain_preset_name(idx));
     }
 
@@ -2299,7 +2345,7 @@ static void SelectPreset(int ch, int idx)
     dsp_chain_set_ir_enabled(ch, c.active);
     CRUMB();
 
-    hw.PrintLine("  >> CH %c preset %d/%d \"%s\" [%s]  ir %s", ch == CH_B ? 'B' : 'A',
+    TtPrintLine("  >> CH %c preset %d/%d \"%s\" [%s]  ir %s", ch == CH_B ? 'B' : 'A',
                  idx + 1, g_preset_count, dsp_chain_preset_name(idx), dsp_chain_kind_name(p->kind),
                  c.active ? c.name : "none");
     if(ch == CH_A)
@@ -2434,7 +2480,7 @@ static void LoadBootPresets(void)
     int         ia = (na && *na) ? dsp_chain_find_preset(na) : -1;
     if(ia < 0 || !dsp_chain_preset_fits(CH_A, ia))
     {
-        if(na && *na) hw.PrintLine("  a.preset \"%s\" not found / not inst -- using the first", na);
+        if(na && *na) TtPrintLine("  a.preset \"%s\" not found / not inst -- using the first", na);
         ia = 0;
         while(ia < g_preset_count && !dsp_chain_preset_fits(CH_A, ia)) ia++;
     }
@@ -2444,7 +2490,7 @@ static void LoadBootPresets(void)
     const char* nb = tt_store_boot_preset(CH_B);
     int         ib = (nb && *nb) ? dsp_chain_find_preset(nb) : -1;
     if(ib < 0 && nb && *nb)
-        hw.PrintLine("  b.preset \"%s\" not found -- CH B off", nb);
+        TtPrintLine("  b.preset \"%s\" not found -- CH B off", nb);
     if(ib >= 0)
         SelectPreset(CH_B, ib);
     else
@@ -2463,7 +2509,7 @@ static void ReloadCard(void)
         {
             g_sd_mounted = false;
             snprintf(g_sd_status, sizeof(g_sd_status), "card insert: sd_init failed (after power-cycle)");
-            hw.PrintLine("  card insert: sd_init failed even after a VDD power-cycle");
+            TtPrintLine("  card insert: sd_init failed even after a VDD power-cycle");
             return;
         }
     }
@@ -2471,7 +2517,7 @@ static void ReloadCard(void)
     {
         g_sd_mounted = false;
         snprintf(g_sd_status, sizeof(g_sd_status), "card insert: mount FAILED (not FAT?)");
-        hw.PrintLine("  card insert: mounted the card but no FAT filesystem");
+        TtPrintLine("  card insert: mounted the card but no FAT filesystem");
         return;
     }
     g_sd_mounted   = true;
@@ -2487,7 +2533,7 @@ static void ReloadCard(void)
     LoadBootPresets();                               // audio-safe: clears IR, loads WAV, re-inits convolver
     snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), %d backing, %d IR",
              g_preset_count, backing_count(), g_ir_file_count);
-    hw.PrintLine("  card loaded: %d preset(s), %d backing track(s), %d IR(s)",
+    TtPrintLine("  card loaded: %d preset(s), %d backing track(s), %d IR(s)",
                  g_preset_count, backing_count(), g_ir_file_count);
     g_oled_dirty = true;
 }
@@ -2818,11 +2864,11 @@ static void InstallFaultVectors(void)
 // `crash` and in `status` -- ask after the fact.
 static char g_crash_txt[3][128] = { "none since power-on", "", "" };
 #define CRASH_LINE(i, ...) do { snprintf(g_crash_txt[i], sizeof g_crash_txt[i], __VA_ARGS__); \
-                                hw.PrintLine("%s", g_crash_txt[i]); } while(0)
+                                TtPrintLine("%s", g_crash_txt[i]); } while(0)
 static void CrashPrintKept(void)
 {
     for(int i = 0; i < 3; i++)
-        if(g_crash_txt[i][0]) { hw.PrintLine("  last reset: %s", g_crash_txt[i]); System::Delay(20); }
+        if(g_crash_txt[i][0]) { TtPrintLine("  last reset: %s", g_crash_txt[i]); System::Delay(20); }
 }
 
 // At boot: print any crash record that survived a reset (fault, or an IWDG hang), then clear it.
@@ -2845,8 +2891,8 @@ static void CrashReportAtBoot(void)
     }
     else if(RCC->RSR & RCC_RSR_IWDG1RSTF)
     {
-        CRASH_LINE(0, "⚠ RECOVERED FROM HANG (watchdog): phase=%s  line=%lu", CrashPhaseName(RTC->BKP7R),
-                   (unsigned long)RTC->BKP25R);
+        CRASH_LINE(0, "⚠ RECOVERED FROM HANG (watchdog): phase=%s  line=%lu  build=%s", CrashPhaseName(RTC->BKP7R),
+                   (unsigned long)RTC->BKP25R, tt_build_id);
         const uint32_t st = RTC->BKP26R;
         if((st & 0xFF000000u) == 0x5A000000u)
             CRASH_LINE(1, "   foreground stuck; audio cb during stall=%lu (~3750 = audio alive) SDMMC STA=0x%08lX",
@@ -2854,7 +2900,7 @@ static void CrashReportAtBoot(void)
         else
             CRASH_LINE(1, "   no stall record: even the lowest-priority timer was starved -> an ISR ran away");
         if(RTC->BKP28R)
-            CRASH_LINE(2, "   stuck PC=0x%08lX LR=0x%08lX PC-1s=0x%08lX (addr2line -fe build/crash_ref.elf)",
+            CRASH_LINE(2, "   stuck PC=0x%08lX LR=0x%08lX PC-1s=0x%08lX (addr2line -fe elf_archive/<build>.elf)",
                        (unsigned long)RTC->BKP28R, (unsigned long)RTC->BKP29R, (unsigned long)RTC->BKP30R);
     }
     else if(RCC->RSR & (RCC_RSR_BORRSTF | RCC_RSR_PORRSTF))
@@ -2873,14 +2919,14 @@ static void RecStart(void)
         return;
     if(!g_sd_mounted)
     {
-        hw.PrintLine("!! rec: no SD card mounted");
+        TtPrintLine("!! rec: no SD card mounted");
         return;
     }
     const int rc = recorder_start();
     if(rc != 0)
-        hw.PrintLine("!! rec: %s", recorder_err_str(rc));
+        TtPrintLine("!! rec: %s", recorder_err_str(rc));
     else
-        hw.PrintLine("  >> REC take %d -> %s", recorder_take(), recorder_path());
+        TtPrintLine("  >> REC take %d -> %s", recorder_take(), recorder_path());
     g_oled_dirty = true;
 }
 static void RecStop(void)
@@ -2891,7 +2937,7 @@ static void RecStop(void)
     recorder_stop();
     uint32_t dropped = 0, max_us = 0, errs = 0;
     recorder_stats(&dropped, nullptr, &max_us, &errs);
-    hw.PrintLine("  >> REC stop take %d: %lus -> %s  (dropped %lu, worst write %lu us%s)", take,
+    TtPrintLine("  >> REC stop take %d: %lus -> %s  (dropped %lu, worst write %lu us%s)", take,
                  (unsigned long)recorder_seconds(), recorder_path(), (unsigned long)dropped,
                  (unsigned long)max_us, errs ? ", ERRORS" : "");
     g_oled_dirty = true;
@@ -2926,25 +2972,25 @@ static bool HandleChanCommand(int ch, const char* cmd)
         if(*a)
         {
             const int i = (a[0] >= '0' && a[0] <= '9') ? atoi(a) : dsp_chain_find_preset(a);
-            if(i < 0 || i >= g_preset_count) hw.PrintLine("? no preset '%s'", a);
+            if(i < 0 || i >= g_preset_count) TtPrintLine("? no preset '%s'", a);
             else                             SelectPreset(ch, i);
         }
         const int i = g_preset_idx[ch];
-        hw.PrintLine("%c.preset=%s kind=%s", L, i >= 0 ? dsp_chain_preset_name(i) : "-",
+        TtPrintLine("%c.preset=%s kind=%s", L, i >= 0 ? dsp_chain_preset_name(i) : "-",
                      dsp_chain_kind_name(dsp_chain_kind(ch)));
         return true;
     }
     if(is("byplevel", &a))
     {
         if(*a) dsp_chain_set_byp_level(ch, (float)atof(a));
-        hw.PrintLine("%c.byplevel=%.2f  (1.00 = true unity; set 1.00 for any measurement)", L,
+        TtPrintLine("%c.byplevel=%.2f  (1.00 = true unity; set 1.00 for any measurement)", L,
                      (double)dsp_chain_byp_level(ch));
         return true;
     }
     if(is("irdry", &a))
     {
         if(*a) { float d = (float)atof(a); c.dry = d < 0.f ? 0.f : (d > 1.f ? 1.f : d); }
-        hw.PrintLine("%c.irdry=%.2f  (0 = pure IR; HP 2.5 kHz dry for the attack)", L, (double)c.dry);
+        TtPrintLine("%c.irdry=%.2f  (0 = pure IR; HP 2.5 kHz dry for the attack)", L, (double)c.dry);
         return true;
     }
     if(is("irs", &a))   // machine line for the studio
@@ -2955,24 +3001,24 @@ static bool HandleChanCommand(int ch, const char* cmd)
         int off = snprintf(buf, sizeof buf, "%c.irs cur=%s en=%d files=", L, cur, dsp_chain_ir_on(ch) ? 1 : 0);
         for(int i = 0; i < g_ir_file_count && off < (int)sizeof(buf) - 36; i++)
             off += snprintf(buf + off, sizeof(buf) - off, "%s%s", i ? "," : "", g_ir_files[i]);
-        hw.PrintLine("%s", buf);
+        TtPrintLine("%s", buf);
         return true;
     }
     if(is("iron", &a))   // gates the convolution, keeps the loaded IR
     {
         if(*a) dsp_chain_set_ir_enabled(ch, onoff(a) && c.active);
-        hw.PrintLine("%c.iron=%d", L, dsp_chain_ir_on(ch) ? 1 : 0);
+        TtPrintLine("%c.iron=%d", L, dsp_chain_ir_on(ch) ? 1 : 0);
         return true;
     }
     if(is("ir", &a))     // load an IR live (basename in /tonetrix/ir); NOT saved to the preset
     {
-        if(dsp_chain_kind(ch) != KIND_INST) { hw.PrintLine("? CH %c is %s -- IRs are for inst presets",
+        if(dsp_chain_kind(ch) != KIND_INST) { TtPrintLine("? CH %c is %s -- IRs are for inst presets",
                                                           L - 32, dsp_chain_kind_name(dsp_chain_kind(ch))); return true; }
         c.active = false;                // ⚠ stop the callback touching the convolver during re-init
         const bool ok = *a && LoadIr(ch, a);
         c.active = ok;
         dsp_chain_set_ir_enabled(ch, ok);
-        hw.PrintLine("%c.ir=%s %s", L, a, ok ? "ok" : "FAILED");
+        TtPrintLine("%c.ir=%s %s", L, a, ok ? "ok" : "FAILED");
         return true;
     }
     if(is("irnorm", &a))
@@ -2988,31 +3034,31 @@ static bool HandleChanCommand(int ch, const char* cmd)
                 c.active = LoadIr(ch, nm);
             }
         }
-        hw.PrintLine("%c.irnorm=%d  applied=x%.4f", L, c.norm ? 1 : 0, (double)c.norm_applied);
+        TtPrintLine("%c.irnorm=%d  applied=x%.4f", L, c.norm ? 1 : 0, (double)c.norm_applied);
         return true;
     }
     if(is("irtaps", &a))   // raw f32 taps for the studio's EXACT host-FFT overlay
     {
-        if(!c.active || c.len <= 0) { hw.PrintLine("fbegin %c.irtaps 0", L); hw.PrintLine("fend 00000000"); return true; }
+        if(!c.active || c.len <= 0) { TtPrintLine("fbegin %c.irtaps 0", L); TtPrintLine("fend 00000000"); return true; }
         FsendStartMem((const uint8_t*)g_ir_taps[ch], (uint32_t)c.len * 4u, ch == CH_B ? "b.irtaps" : "a.irtaps");
         return true;
     }
     if(is("compauto", &a))
     {
         if(*a) dsp_chain_set_comp_auto(ch, onoff(a));
-        hw.PrintLine("%c.compauto=%d  (1 = auto-makeup, fixed comp.makeup ignored)", L, dsp_chain_comp_auto(ch) ? 1 : 0);
+        TtPrintLine("%c.compauto=%d  (1 = auto-makeup, fixed comp.makeup ignored)", L, dsp_chain_comp_auto(ch) ? 1 : 0);
         return true;
     }
     if(is("cgr", &a))      // host-path peak-hold (own copy -- never steals the OLED meter)
     {
         const float gr = dsp_chain_comp_gr_db_host(ch), in = dsp_chain_comp_in_db_host(ch);
-        hw.PrintLine("%c.cgr gr=%.2f in=%.2f", L, (double)gr, (double)in);
+        TtPrintLine("%c.cgr gr=%.2f in=%.2f", L, (double)gr, (double)in);
         return true;
     }
     if(ch == CH_B && is("meter", &a))
     {
         const float db = g_b_peak > 1e-6f ? 20.f * log10f(g_b_peak) : -120.f;
-        hw.PrintLine("b.meter peak=%.4f (%.1f dBFS, raw input)  clips=%lu  kind=%s  phantom=%s%s",
+        TtPrintLine("b.meter peak=%.4f (%.1f dBFS, raw input)  clips=%lu  kind=%s  phantom=%s%s",
                      (double)g_b_peak, (double)db, (unsigned long)g_b_clips, dsp_chain_kind_name(dsp_chain_kind(CH_B)),
                      g_phantom_on ? "ON" : "off", (g_phantom_want && !g_phantom_on) ? " (wanted, not armed)" : "");
         return true;
@@ -3027,66 +3073,66 @@ static void HandleCommand(const char* line)
 
     if(strcmp(line, "help") == 0)
     {
-        hw.PrintLine("commands:");
+        TtPrintLine("commands:");
         // ⚠ EVERY board-level command belongs here. A diagnostic nobody can find is a diagnostic
         // that does not exist -- and this list is the only place they are discoverable, since the
         // boot report is routinely lost to CDC enumeration.
-        hw.PrintLine("  help              this list");
-        hw.PrintLine("  status            board + audio + SD report");
-        hw.PrintLine("  times             worst-case loop timings + cpu, then RESET");
-        hw.PrintLine("  usbaud            USB-audio counters (frames/underruns/overruns/fill)");
-        hw.PrintLine("  dfu               reboot to the bootloader");
-        hw.PrintLine("  drive             reboot into USB drive mode (card as a disk; power-cycle to exit)");
-        hw.PrintLine(" -- presets / audio --");
-        hw.PrintLine("  presets           list presets (kind, *A / *B = loaded on that channel)");
-        hw.PrintLine("  bypass on|off     BOTH channels dry");
-        hw.PrintLine("  focus [a|b]       channel the encoder/menu edits (pedal: double-click)");
-        hw.PrintLine(" -- per channel: prefix a. or b. --");
-        hw.PrintLine("  a.preset <n|name> load a preset into that channel (A: inst only; B: any kind)");
-        hw.PrintLine("  a.byplevel <0..8> bypass make-up, to level-match the A/B");
-        hw.PrintLine("  a.irdry <0..1>    HP 2.5 kHz dry blend back onto the IR -- pick attack");
-        hw.PrintLine("  a.irs             list IRs in /tonetrix/ir + that channel's current one");
-        hw.PrintLine("  a.iron on|off     IR on/off toggle (gates the IR, keeps it loaded)");
-        hw.PrintLine("  a.ir <name>       load an IR live (inst only; not saved to the preset)");
-        hw.PrintLine("  a.irnorm on|off   normalise the IR to 0 dB in-band (reloads it)");
-        hw.PrintLine("  a.irtaps          stream the channel's raw f32 IR taps (studio overlay)");
-        hw.PrintLine("  a.compauto on|off comp auto-makeup");
-        hw.PrintLine("  a.cgr             comp meter: peak GR + peak in since the last poll (studio)");
-        hw.PrintLine("  b.meter           CH B raw input peak + kind + phantom");
-        hw.PrintLine("  crash             why the last reset happened (fault / watchdog record kept from boot)");
-        hw.PrintLine("  levels: a.in.level / a.out.level, b.in.level / b.out.level (no b.trim/b.mix since 2026-12-07)");
-        hw.PrintLine("  sdbench [path]    measure SD read KB/s (default: current IR; pass a backing track)");
-        hw.PrintLine("  sdpins            SD line float/short test -- REMOVE the card first (checks CS/SCK/MOSI/MISO)");
-        hw.PrintLine("  sdcheck           re-run the microSD CMD0 test live (re-seat a card, then run -- no reboot)");
-        hw.PrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
-        hw.PrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
-        hw.PrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
-        hw.PrintLine("  lplevel <0..2>    looper playback level");
-        hw.PrintLine("  tuner on|off      tuner");
-        hw.PrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row)");
-        hw.PrintLine("  gr on|off         GR band on the home screen");
-        hw.PrintLine("  meters on|off     home meter repaints (off = quiet I2C)");
-        hw.PrintLine("  i2c 100|400|1000  bus clock kHz -- see the note, edges not clock");
-        hw.PrintLine("  tunergate <rms>   tuner noise gate, default 0.0012 (~-58 dBFS)");
-        hw.PrintLine("  tunerdbg on|off   print every tuner estimate + verdict");
-        hw.PrintLine(" -- backing tracks --");
-        hw.PrintLine("  bk                list backing tracks");
-        hw.PrintLine("  bk <n>|off        play / stop a backing track");
-        hw.PrintLine("  takes             list /recordings, newest first");
-        hw.PrintLine("  take <n>|off      play a take once (n from `takes`, 0 = newest) / stop");
-        hw.PrintLine("  bklevel <0..2>    backing level");
-        hw.PrintLine("  reamp             USB reamp OUT status (streaming, packets, mix)");
-        hw.PrintLine("  reampmix <l> <r>  chain-in mix: 1 0 play / 0 1 bit-exact A/B / 1 1 over");
-        hw.PrintLine("  usbstat           USB-health line (packet mix, fill, counters)");
-        hw.PrintLine("  heartbeat on|off  the 5 s status line (default off)");
-        hw.PrintLine("  bk stat           ring %%, underruns, service vs budget");
-        hw.PrintLine("  bk bench          card read speed (audio WILL glitch)");
-        hw.PrintLine(" -- encoder diagnostics --");
-        hw.PrintLine("  enc               counts, raw A/B, rest state, then reset");
-        hw.PrintLine("  enc on|off        print each detent as it is banked");
-        hw.PrintLine("  encwatch on|off   print A/B on every change (finds a dry joint)");
-        hw.PrintLine("  encdet 2|4        quarter steps per detent (4 = full cycle)");
-        hw.PrintLine("  ---- and every dsp_chain command ----");
+        TtPrintLine("  help              this list");
+        TtPrintLine("  status            board + audio + SD report");
+        TtPrintLine("  times             worst-case loop timings + cpu, then RESET");
+        TtPrintLine("  usbaud            USB-audio counters (frames/underruns/overruns/fill)");
+        TtPrintLine("  dfu               reboot to the bootloader");
+        TtPrintLine("  drive             reboot into USB drive mode (card as a disk; power-cycle to exit)");
+        TtPrintLine(" -- presets / audio --");
+        TtPrintLine("  presets           list presets (kind, *A / *B = loaded on that channel)");
+        TtPrintLine("  bypass on|off     BOTH channels dry");
+        TtPrintLine("  focus [a|b]       channel the encoder/menu edits (pedal: double-click)");
+        TtPrintLine(" -- per channel: prefix a. or b. --");
+        TtPrintLine("  a.preset <n|name> load a preset into that channel (A: inst only; B: any kind)");
+        TtPrintLine("  a.byplevel <0..8> bypass make-up, to level-match the A/B");
+        TtPrintLine("  a.irdry <0..1>    HP 2.5 kHz dry blend back onto the IR -- pick attack");
+        TtPrintLine("  a.irs             list IRs in /tonetrix/ir + that channel's current one");
+        TtPrintLine("  a.iron on|off     IR on/off toggle (gates the IR, keeps it loaded)");
+        TtPrintLine("  a.ir <name>       load an IR live (inst only; not saved to the preset)");
+        TtPrintLine("  a.irnorm on|off   normalise the IR to 0 dB in-band (reloads it)");
+        TtPrintLine("  a.irtaps          stream the channel's raw f32 IR taps (studio overlay)");
+        TtPrintLine("  a.compauto on|off comp auto-makeup");
+        TtPrintLine("  a.cgr             comp meter: peak GR + peak in since the last poll (studio)");
+        TtPrintLine("  b.meter           CH B raw input peak + kind + phantom");
+        TtPrintLine("  crash             why the last reset happened (fault / watchdog record kept from boot)");
+        TtPrintLine("  levels: a.in.level / a.out.level, b.in.level / b.out.level (no b.trim/b.mix since 2026-12-07)");
+        TtPrintLine("  sdbench [path]    measure SD read KB/s (default: current IR; pass a backing track)");
+        TtPrintLine("  sdpins            SD line float/short test -- REMOVE the card first (checks CS/SCK/MOSI/MISO)");
+        TtPrintLine("  sdcheck           re-run the microSD CMD0 test live (re-seat a card, then run -- no reboot)");
+        TtPrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
+        TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
+        TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
+        TtPrintLine("  lplevel <0..2>    looper playback level");
+        TtPrintLine("  tuner on|off      tuner");
+        TtPrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row)");
+        TtPrintLine("  gr on|off         GR band on the home screen");
+        TtPrintLine("  meters on|off     home meter repaints (off = quiet I2C)");
+        TtPrintLine("  i2c 100|400|1000  bus clock kHz -- see the note, edges not clock");
+        TtPrintLine("  tunergate <rms>   tuner noise gate, default 0.0012 (~-58 dBFS)");
+        TtPrintLine("  tunerdbg on|off   print every tuner estimate + verdict");
+        TtPrintLine(" -- backing tracks --");
+        TtPrintLine("  bk                list backing tracks");
+        TtPrintLine("  bk <n>|off        play / stop a backing track");
+        TtPrintLine("  takes             list /recordings, newest first");
+        TtPrintLine("  take <n>|off      play a take once (n from `takes`, 0 = newest) / stop");
+        TtPrintLine("  bklevel <0..2>    backing level");
+        TtPrintLine("  reamp             USB reamp OUT status (streaming, packets, mix)");
+        TtPrintLine("  reampmix <l> <r>  chain-in mix: 1 0 play / 0 1 bit-exact A/B / 1 1 over");
+        TtPrintLine("  usbstat           USB-health line (packet mix, fill, counters)");
+        TtPrintLine("  heartbeat on|off  the 5 s status line (default off)");
+        TtPrintLine("  bk stat           ring %%, underruns, service vs budget");
+        TtPrintLine("  bk bench          card read speed (audio WILL glitch)");
+        TtPrintLine(" -- encoder diagnostics --");
+        TtPrintLine("  enc               counts, raw A/B, rest state, then reset");
+        TtPrintLine("  enc on|off        print each detent as it is banked");
+        TtPrintLine("  encwatch on|off   print A/B on every change (finds a dry joint)");
+        TtPrintLine("  encdet 2|4        quarter steps per detent (4 = full cycle)");
+        TtPrintLine("  ---- and every dsp_chain command ----");
         dsp_chain_command("help");
         return;
     }
@@ -3094,7 +3140,7 @@ static void HandleCommand(const char* line)
     if(strncmp(line, "enc ", 4) == 0)
     {
         g_enc_dbg = (strcmp(line + 4, "on") == 0);
-        hw.PrintLine("enc debug=%s  (turn ONE detent and count the lines)",
+        TtPrintLine("enc debug=%s  (turn ONE detent and count the lines)",
                      g_enc_dbg ? "on" : "off");
         g_enc_total = 0;
         g_enc_evts  = 0;
@@ -3103,10 +3149,10 @@ static void HandleCommand(const char* line)
     if(strncmp(line, "encwatch ", 9) == 0)
     {
         g_enc_watch = (strcmp(line + 9, "on") == 0);
-        hw.PrintLine("enc watch=%s -- hold the knob STILL and wiggle each leg in turn",
+        TtPrintLine("enc watch=%s -- hold the knob STILL and wiggle each leg in turn",
                      g_enc_watch ? "on" : "off");
         if(g_enc_watch)
-            hw.PrintLine("  a leg that is connected toggles its pin; a dry one never moves");
+            TtPrintLine("  a leg that is connected toggles its pin; a dry one never moves");
         return;
     }
     if(strncmp(line, "encdet ", 7) == 0)
@@ -3116,20 +3162,20 @@ static void HandleCommand(const char* line)
         {
             g_q_per_detent = (int8_t)n;
             g_q_sub        = 0;
-            hw.PrintLine("quarter steps per detent = %d", n);
+            TtPrintLine("quarter steps per detent = %d", n);
         }
         else
-            hw.PrintLine("encdet takes 4 (full cycle per click) or 2 (half cycle)");
+            TtPrintLine("encdet takes 4 (full cycle per click) or 2 (half cycle)");
         return;
     }
     if(strcmp(line, "enc") == 0)
     {
-        hw.PrintLine("encoder: %ld counts in %lu events since last reset",
+        TtPrintLine("encoder: %ld counts in %lu events since last reset",
                      (long)g_enc_total, (unsigned long)g_enc_evts);
-        hw.PrintLine("  raw A/B=%d%d  rest=%d%d  sub=%d",
+        TtPrintLine("  raw A/B=%d%d  rest=%d%d  sub=%d",
                      (g_enc_raw >> 1) & 1, g_enc_raw & 1,
                      (g_q_rest >> 1) & 1, g_q_rest & 1, (int)g_q_sub);
-        hw.PrintLine("  ⚠ one detent should be ONE count.");
+        TtPrintLine("  ⚠ one detent should be ONE count.");
         g_enc_total = 0;
         g_enc_evts  = 0;
         return;
@@ -3138,7 +3184,7 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "rec") == 0 || strcmp(line, "rec start") == 0)
     {
         if(recorder_active())
-            hw.PrintLine("  recording take %d, %lus -> %s  (`rec stop` to finish)", recorder_take(),
+            TtPrintLine("  recording take %d, %lus -> %s  (`rec stop` to finish)", recorder_take(),
                          (unsigned long)recorder_seconds(), recorder_path());
         else
             RecStart();
@@ -3147,7 +3193,7 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "rec stop") == 0)
     {
         if(recorder_active()) RecStop();
-        else                  hw.PrintLine("  not recording (last: %s)", *recorder_path() ? recorder_path() : "none");
+        else                  TtPrintLine("  not recording (last: %s)", *recorder_path() ? recorder_path() : "none");
         return;
     }
     if(strcmp(line, "rec stat") == 0)
@@ -3155,7 +3201,7 @@ static void HandleCommand(const char* line)
         uint32_t dropped = 0, max_us = 0, errs = 0;
         int      pct     = 0;
         recorder_stats(&dropped, &pct, &max_us, &errs);
-        hw.PrintLine("  rec %s take=%d %lus ring=%d%% dropped=%lu worst-write=%lu us errors=%lu  %s",
+        TtPrintLine("  rec %s take=%d %lus ring=%d%% dropped=%lu worst-write=%lu us errors=%lu  %s",
                      recorder_active() ? "ON" : "off", recorder_take(), (unsigned long)recorder_seconds(),
                      pct, (unsigned long)dropped, (unsigned long)max_us, (unsigned long)errs, recorder_path());
         return;
@@ -3165,38 +3211,38 @@ static void HandleCommand(const char* line)
         uint32_t un = 0, mx = 0;
         int      pct = 0;
         backing_stats(&un, &pct, &mx);
-        hw.PrintLine("backing: ring=%d%%  underruns=%lu  max service=%lu us"
+        TtPrintLine("backing: ring=%d%%  underruns=%lu  max service=%lu us"
                      "  (budget %lu us, chunk %lu B)",
                      pct, (unsigned long)un, (unsigned long)mx,
                      (unsigned long)backing_service_budget_us(),
                      (unsigned long)backing_chunk_bytes());
         // ⚠ Keep this SHORT. The first version ran past libDaisy's line buffer and was truncated
         // mid-word ("`bk $$"), which ate the following status line too.
-        hw.PrintLine("  ring near 2%% = budget under one chunk read (the Pico's failure)");
+        TtPrintLine("  ring near 2%% = budget under one chunk read (the Pico's failure)");
         backing_stats_reset();
         return;
     }
     if(strncmp(line, "bk bench", 8) == 0)
     {
-        hw.PrintLine("benching card (audio WILL glitch)...");
+        TtPrintLine("benching card (audio WILL glitch)...");
         int kbps = backing_bench(256);
-        hw.PrintLine("card: %d kB/s sequential  (48k stereo 16-bit demand = 187 kB/s)", kbps);
+        TtPrintLine("card: %d kB/s sequential  (48k stereo 16-bit demand = 187 kB/s)", kbps);
         return;
     }
     if(strcmp(line, "times") == 0)
     {
-        hw.PrintLine("worst-case us: flush=%lu render=%lu service=%lu loop=%lu PERIOD=%lums wraps=%lu",
+        TtPrintLine("worst-case us: flush=%lu render=%lu service=%lu loop=%lu PERIOD=%lums wraps=%lu",
                      (unsigned long)g_t_flush, (unsigned long)g_t_render,
                      (unsigned long)g_t_service, (unsigned long)g_t_loop,
                      (unsigned long)g_t_period, (unsigned long)g_t_wraps);
-        hw.PrintLine("cpu: %d%% avg  %d%% peak",
+        TtPrintLine("cpu: %d%% avg  %d%% peak",
                      (int)(g_cpu_avg + 0.5f), (int)(g_cpu_pk + 0.5f));
         g_t_flush = g_t_render = g_t_service = g_t_loop = g_t_period = g_t_wraps = 0;
         // ⚠ Reset the CPU PEAK too, so it can be armed before a hard strum. A peak held since boot
         // answers "what was the worst ever", which is not the question when you are testing a
         // change -- and it never comes back down to tell you the change helped.
         g_cpu_pk = 0.f;
-        hw.PrintLine("(reset)");
+        TtPrintLine("(reset)");
         return;
     }
     if(strcmp(line, "usbaud") == 0)
@@ -3206,7 +3252,7 @@ static void HandleCommand(const char* line)
         // crackle) and whether fill is drifting to a limit.
         char buf[96];
         usb_audio_diag(buf, sizeof(buf));
-        hw.PrintLine("usbaud: %s", buf);
+        TtPrintLine("usbaud: %s", buf);
         return;
     }
     if(strcmp(line, "usbstat") == 0)
@@ -3215,20 +3261,20 @@ static void HandleCommand(const char* line)
         // + fill range are per-interval (reset on read); counters are cumulative.
         char buf[160];
         usb_audio_stat(buf, sizeof(buf));
-        hw.PrintLine("%s", buf);
+        TtPrintLine("%s", buf);
         return;
     }
     if(strncmp(line, "heartbeat", 9) == 0)
     {
         if(strcmp(line + 9, " on") == 0)       g_heartbeat = true;
         else if(strcmp(line + 9, " off") == 0) g_heartbeat = false;
-        hw.PrintLine("heartbeat=%s  (5 s status line)", g_heartbeat ? "on" : "off");
+        TtPrintLine("heartbeat=%s  (5 s status line)", g_heartbeat ? "on" : "off");
         return;
     }
     if(strcmp(line, "reamp") == 0)
     {
         // Reamp OUT status: is the host streaming audio INTO the pedal, packets, ring fill, mix levels.
-        hw.PrintLine("reamp streaming=%u packets=%lu fill=%lu samples  live=%.2f reamp=%.2f",
+        TtPrintLine("reamp streaming=%u packets=%lu fill=%lu samples  live=%.2f reamp=%.2f",
                      (unsigned)tt_reamp_streaming(),
                      (unsigned long)tt_reamp_packets(),
                      (unsigned long)tt_reamp_ring_fill(),
@@ -3251,13 +3297,13 @@ static void HandleCommand(const char* line)
             // from a ring that drifted to an edge over a long idle (the "crackly + out of sync" symptom).
             if(g_reamp_level > 0.f && tt_reamp_streaming()) tt_reamp_recenter();
         }
-        hw.PrintLine("reampmix live=%.2f reamp=%.2f  (streaming=%u)",
+        TtPrintLine("reampmix live=%.2f reamp=%.2f  (streaming=%u)",
                      (double)g_live_level, (double)g_reamp_level, (unsigned)tt_reamp_streaming());
         return;
     }
     if(strcmp(line, "dfu") == 0)
     {
-        hw.PrintLine("rebooting to bootloader...");
+        TtPrintLine("rebooting to bootloader...");
         recorder_stop();
         System::Delay(200);
         System::ResetToBootloader(System::BootloaderMode::DAISY);
@@ -3266,7 +3312,7 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "presets") == 0)
     {
         for(int i = 0; i < g_preset_count; i++)
-            hw.PrintLine("  %c%c%2d %-16s %-5s ir=%s", i == g_preset_idx[CH_A] ? 'A' : ' ',
+            TtPrintLine("  %c%c%2d %-16s %-5s ir=%s", i == g_preset_idx[CH_A] ? 'A' : ' ',
                          i == g_preset_idx[CH_B] ? 'B' : ' ', i, dsp_chain_preset_name(i),
                          dsp_chain_kind_name(dsp_chain_preset_kind(i)), dsp_chain_preset_ir(i));
         return;
@@ -3279,7 +3325,7 @@ static void HandleCommand(const char* line)
         else if(*a == 'b' || *a == 'B') g_focus = CH_B;
         g_preset_pending = -1;
         g_oled_dirty     = true;
-        hw.PrintLine("focus=%c", dsp_chain_ch_letter(g_focus));
+        TtPrintLine("focus=%c", dsp_chain_ch_letter(g_focus));
         return;
     }
     // ⚠ Channel-prefixed board commands (a.preset, b.meter, ...). Anything this does not claim falls
@@ -3297,12 +3343,12 @@ static void HandleCommand(const char* line)
         g_tune_cand = -1;
         g_tune_aud_at = 0;
         g_oled_dirty = true;
-        hw.PrintLine("tuner=%s", g_tuner_on ? "on" : "off");
+        TtPrintLine("tuner=%s", g_tuner_on ? "on" : "off");
         return;
     }
     if(strcmp(line, "hpvol") == 0)           // query: copy the number into config.txt hp.vol
     {
-        hw.PrintLine("hpvol=%d (/63)  -> config.txt  hp.vol: %d", g_hp_vol, g_hp_vol);
+        TtPrintLine("hpvol=%d (/63)  -> config.txt  hp.vol: %d", g_hp_vol, g_hp_vol);
         return;
     }
     if(strncmp(line, "hpvol ", 6) == 0)      // TPA6130A2 headphone volume, 6-bit word 0..63
@@ -3313,7 +3359,7 @@ static void HandleCommand(const char* line)
         g_hp_vol = (uint8_t)v;
         HpWrite(0x02, g_hp_vol & 0x3F);       // live, unmuted
         // audio-taper reference: 0x00 −59.5 | 0x0C −30 | 0x14 −20 | 0x20 −11 | 0x30 −1.7 | 0x3F +4 dB
-        hw.PrintLine("HP vol word = 0x%02X (%d/63)  [0x0C=-30 0x14=-20 0x20=-11 0x30=-1.7 0x3F=+4 dB]",
+        TtPrintLine("HP vol word = 0x%02X (%d/63)  [0x0C=-30 0x14=-20 0x20=-11 0x30=-1.7 0x3F=+4 dB]",
                      g_hp_vol, g_hp_vol);
         return;
     }
@@ -3321,7 +3367,7 @@ static void HandleCommand(const char* line)
     {
         g_hp_on = (strcmp(line + 3, "on") == 0);
         HpWrite(0x01, g_hp_on ? 0xD0 : 0x00);
-        hw.PrintLine("HP amp=%s", g_hp_on ? "on (dual-mono)" : "off");
+        TtPrintLine("HP amp=%s", g_hp_on ? "on (dual-mono)" : "off");
         return;
     }
     if(strncmp(line, "phantom ", 8) == 0)    // 48 V phantom enable (D26 PH_EN); default OFF
@@ -3329,7 +3375,7 @@ static void HandleCommand(const char* line)
         // ⚠ Bring the boost up with NO mic connected (or a condenser only). A dynamic/ribbon mic can
         // be damaged by phantom. Measure the 48 V rail + XLR pins 2/3 (each ~48 V, matched) unloaded.
         PhantomSet(strcmp(line + 8, "on") == 0);   // override until the next CH B preset load
-        hw.PrintLine("phantom 48V = %s  (D26 %s)%s", g_phantom_on ? "ON" : "off",
+        TtPrintLine("phantom 48V = %s  (D26 %s)%s", g_phantom_on ? "ON" : "off",
                      g_phantom_on ? "HIGH" : "LOW",
                      g_phantom_on ? "  -- NO dynamic/ribbon mic connected!" : "");
         return;
@@ -3337,7 +3383,7 @@ static void HandleCommand(const char* line)
     if(strncmp(line, "tunerdbg ", 9) == 0)
     {
         g_tune_dbg = (strcmp(line + 9, "on") == 0);
-        hw.PrintLine("tuner debug=%s  (gate %.4f, band %.0f-%.0f Hz, confirm %d, smooth %.2f)",
+        TtPrintLine("tuner debug=%s  (gate %.4f, band %.0f-%.0f Hz, confirm %d, smooth %.2f)",
                      g_tune_dbg ? "on" : "off", (double)tuner_min_rms(),
                      (double)kTunerLoHz, (double)kTunerHiHz, kNoteConfirm, (double)kCentsSmooth);
         return;
@@ -3348,7 +3394,7 @@ static void HandleCommand(const char* line)
         // string; too low and a noisy room drives false readings and the display freezes. Default
         // 0.004 (~-48 dBFS) against a measured idle floor near -68.
         tuner_set_min_rms((float)atof(line + 10));
-        hw.PrintLine("tuner gate=%.4f  (~%.0f dBFS)", (double)tuner_min_rms(),
+        TtPrintLine("tuner gate=%.4f  (~%.0f dBFS)", (double)tuner_min_rms(),
                      (double)(20.0 * log10((double)tuner_min_rms())));
         return;
     }
@@ -3368,28 +3414,34 @@ static void HandleCommand(const char* line)
         if(khz == 100)       sp = I2CHandle::Config::Speed::I2C_100KHZ;
         else if(khz == 400)  sp = I2CHandle::Config::Speed::I2C_400KHZ;
         else if(khz == 1000) sp = I2CHandle::Config::Speed::I2C_1MHZ;
-        else { hw.PrintLine("i2c takes 100, 400 or 1000 (kHz)"); return; }
+        else { TtPrintLine("i2c takes 100, 400 or 1000 (kHz)"); return; }
 
         if(!SetI2cKhz(khz))
         {
-            hw.PrintLine("⚠ i2c re-init FAILED -- display may be dead until reboot");
+            TtPrintLine("⚠ i2c re-init FAILED -- display may be dead until reboot");
             return;
         }
-        hw.PrintLine("i2c=%d kHz (panel re-initialised)", khz);
+        TtPrintLine("i2c=%d kHz (panel re-initialised)", khz);
         return;
     }
     if(strncmp(line, "meters ", 7) == 0)
     {
         g_meters_on  = (strcmp(line + 7, "on") == 0);
         g_oled_dirty = true;                 // one last repaint so the screen is not stale
-        hw.PrintLine("meters=%s", g_meters_on ? "on" : "off (home repaints on events only)");
+        TtPrintLine("meters=%s", g_meters_on ? "on" : "off (home repaints on events only)");
         if(!g_meters_on)
-            hw.PrintLine("  ⚠ use this for any noise measurement -- no I2C traffic while idle");
+            TtPrintLine("  ⚠ use this for any noise measurement -- no I2C traffic while idle");
+        return;
+    }
+    if(strcmp(line, "constat") == 0)   // console writer health (never-block logger, 2026-12-08)
+    {
+        TtPrintLine("constat sent=%lu dropped=%lu stalls=%lu stalled=%d", (unsigned long)g_con_sent,
+                    (unsigned long)g_con_dropped, (unsigned long)g_con_stalls, g_con_stalled ? 1 : 0);
         return;
     }
     if(strcmp(line, "grdbg") == 0)   // why the home GR row reads what it does (2026-12-07: grB stuck 0.0)
     {
-        hw.PrintLine("grdbg gr_on=%d meters_on=%d focus=%d bypass=%d peekA=%.4f peekB=%.4f kindB=%s",
+        TtPrintLine("grdbg gr_on=%d meters_on=%d focus=%d bypass=%d peekA=%.4f peekB=%.4f kindB=%s",
                      g_gr_on ? 1 : 0, g_meters_on ? 1 : 0, g_focus, g_dsp_bypass ? 1 : 0,
                      (double)dsp_chain_comp_gr_peek(CH_A), (double)dsp_chain_comp_gr_peek(CH_B),
                      dsp_chain_kind_name(dsp_chain_kind(CH_B)));
@@ -3399,19 +3451,19 @@ static void HandleCommand(const char* line)
     {
         g_gr_on      = (strcmp(line + 3, "on") == 0);
         g_oled_dirty = true;
-        hw.PrintLine("gr=%s", g_gr_on ? "on" : "off");
+        TtPrintLine("gr=%s", g_gr_on ? "on" : "off");
         return;
     }
     if(strcmp(line, "bk") == 0)
     {
-        hw.PrintLine("  %d track(s), playing=%d", backing_count(), backing_current());
+        TtPrintLine("  %d track(s), playing=%d", backing_count(), backing_current());
         for(int i = 0; i < backing_count(); i++)
-            hw.PrintLine("  %c%d %s", i == backing_current() ? '*' : ' ', i, backing_name(i));
+            TtPrintLine("  %c%d %s", i == backing_current() ? '*' : ' ', i, backing_name(i));
         return;
     }
     if(strncmp(line, "bk ", 3) == 0)
     {
-        if(strcmp(line + 3, "off") == 0) { backing_stop(); hw.PrintLine("bk off"); }
+        if(strcmp(line + 3, "off") == 0) { backing_stop(); TtPrintLine("bk off"); }
         else                             { backing_play(atoi(line + 3)); }
         return;
     }
@@ -3419,11 +3471,11 @@ static void HandleCommand(const char* line)
     {
         takes_scan();
         const int pl = takes_playing();
-        hw.PrintLine("  %d take(s) in /recordings%s", takes_count(), takes_truncated() ? " (newest only)" : "");
+        TtPrintLine("  %d take(s) in /recordings%s", takes_count(), takes_truncated() ? " (newest only)" : "");
         for(int i = 0; i < takes_count(); i++)
         {
             const uint32_t s = takes_seconds(i);
-            hw.PrintLine("  %c%2d %04d %-8s %3lu:%02lu", i == pl ? '*' : ' ', i, takes_number(i), takes_stream(i),
+            TtPrintLine("  %c%2d %04d %-8s %3lu:%02lu", i == pl ? '*' : ' ', i, takes_number(i), takes_stream(i),
                          (unsigned long)(s / 60), (unsigned long)(s % 60));
         }
         return;
@@ -3433,7 +3485,7 @@ static void HandleCommand(const char* line)
         if(strcmp(line + 5, "off") == 0)
         {
             takes_stop();
-            hw.PrintLine("take off");
+            TtPrintLine("take off");
             return;
         }
         if(takes_count() == 0)
@@ -3441,9 +3493,9 @@ static void HandleCommand(const char* line)
         const int i  = atoi(line + 5);
         const int rc = takes_play(i);
         if(rc == 0)
-            hw.PrintLine("  >> TAKE %s (%lus)", takes_path(i), (unsigned long)takes_seconds(i));
+            TtPrintLine("  >> TAKE %s (%lus)", takes_path(i), (unsigned long)takes_seconds(i));
         else
-            hw.PrintLine("!! take %d: %s", i,
+            TtPrintLine("!! take %d: %s", i,
                          rc == TAKES_ERR_RECORDING ? "that take is being recorded" : backing_err_str(rc));
         g_oled_dirty = true;
         return;
@@ -3454,7 +3506,7 @@ static void HandleCommand(const char* line)
         while(*path == ' ') path++;
         if(!*path) path = g_irc[CH_A].name;           // default: the current IR (pass a big backing track for realism)
         FIL f;
-        if(f_open(&f, path, FA_READ) != FR_OK) { hw.PrintLine("sdbench: open FAILED: %s", path); return; }
+        if(f_open(&f, path, FA_READ) != FR_OK) { TtPrintLine("sdbench: open FAILED: %s", path); return; }
         static uint8_t buf[2048] __attribute__((section(".sdram_bss")));   // keep it out of precious DTCM
         uint32_t total = 0, t0 = System::GetNow();
         int passes = 0;
@@ -3470,7 +3522,7 @@ static void HandleCommand(const char* line)
         uint32_t dt = System::GetNow() - t0;
         f_close(&f);
         float kbps = dt > 0 ? (float)total / 1.024f / (float)dt : 0.f;   // bytes/ms * 1000/1024
-        hw.PrintLine("sdbench %s: %lu B / %lu ms = %.0f KB/s (%d passes, 2 KB reads)",
+        TtPrintLine("sdbench %s: %lu B / %lu ms = %.0f KB/s (%d passes, 2 KB reads)",
                      path, (unsigned long)total, (unsigned long)dt, (double)kbps, passes);
         return;
     }
@@ -3479,7 +3531,7 @@ static void HandleCommand(const char* line)
     // That would break the native SDMMC driver, so they're refused in this build.
     if(strcmp(line, "sdpu") == 0 || strcmp(line, "sdreset") == 0 || strcmp(line, "sdmiso") == 0)
     {
-        hw.PrintLine("%s: bit-bang SPI diagnostic -- not available in the SDMMC build (it would switch the card to SPI mode)", line);
+        TtPrintLine("%s: bit-bang SPI diagnostic -- not available in the SDMMC build (it would switch the card to SPI mode)", line);
         return;
     }
 #endif
@@ -3497,20 +3549,20 @@ static void HandleCommand(const char* line)
     {
         const char* a = line + 7;
         while(*a == ' ') a++;
-        if(strcmp(a, "off") == 0)        { SdLinesLow(); SdPowerOff(); hw.PrintLine("sdpower: SD VDD OFF (D28 HIGH, data lines low -- card fully depowered)"); }
-        else if(strcmp(a, "cycle") == 0) { SdPowerCycle(); sd_init();  hw.PrintLine("sdpower: SD VDD power-cycled (lines low, off 150ms, on) + re-init"); }
-        else                             { SdPowerOn(); sd_init();     hw.PrintLine("sdpower: SD VDD ON (D28 LOW) + re-init"); }
-        hw.PrintLine("  (then `sdcheck` to re-read CMD0 -- 0x01 = card alive; after `off`, use `sdpower on` to restore)");
+        if(strcmp(a, "off") == 0)        { SdLinesLow(); SdPowerOff(); TtPrintLine("sdpower: SD VDD OFF (D28 HIGH, data lines low -- card fully depowered)"); }
+        else if(strcmp(a, "cycle") == 0) { SdPowerCycle(); sd_init();  TtPrintLine("sdpower: SD VDD power-cycled (lines low, off 150ms, on) + re-init"); }
+        else                             { SdPowerOn(); sd_init();     TtPrintLine("sdpower: SD VDD ON (D28 LOW) + re-init"); }
+        TtPrintLine("  (then `sdcheck` to re-read CMD0 -- 0x01 = card alive; after `off`, use `sdpower on` to restore)");
         return;
     }
     if(strcmp(line, "sdscope") == 0)  // loop sd_init continuously (~8 s) so SCK/MOSI/CS/MISO REPEAT for a scope.
     {
-        hw.PrintLine("sdscope: looping CMD0 ~30 s -- scope now. Trigger on CS (D1) falling.");
-        hw.PrintLine("  Daisy pins: SCK=D6 MOSI=D5 CS=D1 MISO=D4");
-        hw.PrintLine("  DM3AT pads: CLK=5 CMD=3 CS/DAT3=2 DAT0/MISO=7  (VDD=4 VSS=6)");
+        TtPrintLine("sdscope: looping CMD0 ~30 s -- scope now. Trigger on CS (D1) falling.");
+        TtPrintLine("  Daisy pins: SCK=D6 MOSI=D5 CS=D1 MISO=D4");
+        TtPrintLine("  DM3AT pads: CLK=5 CMD=3 CS/DAT3=2 DAT0/MISO=7  (VDD=4 VSS=6)");
         uint32_t t0 = System::GetNow(), n = 0;
         while(System::GetNow() - t0 < 30000) { sd_init(); n++; }
-        hw.PrintLine("sdscope: %lu CMD0 cycles done", (unsigned long)n);
+        TtPrintLine("sdscope: %lu CMD0 cycles done", (unsigned long)n);
         return;
     }
     if(strncmp(line, "pindrive ", 9) == 0)  // STATIC push-pull drive of any D-pin -- measure its DC level with a DMM.
@@ -3522,11 +3574,11 @@ static void HandleCommand(const char* line)
             tt_shim_gpio_init((uint32_t)pin);
             tt_shim_gpio_set_dir((uint32_t)pin, 1);  // 1 = push-pull OUTPUT
             tt_shim_gpio_put((uint32_t)pin, val);
-            hw.PrintLine("D%d driven %s (push-pull) and HELD -- measure D%d to GND now.",
+            TtPrintLine("D%d driven %s (push-pull) and HELD -- measure D%d to GND now.",
                          pin, val ? "HIGH (expect ~3.3V)" : "LOW (expect ~0V)", pin);
         }
         else
-            hw.PrintLine("usage: pindrive <0..30> <0|1>   e.g. 'pindrive 6 1' = SCK high, 'pindrive 1 1' = CS high");
+            TtPrintLine("usage: pindrive <0..30> <0|1>   e.g. 'pindrive 6 1' = SCK high, 'pindrive 1 1' = CS high");
         return;
     }
     if(strcmp(line, "sdpu") == 0)  // pull up the floating DAT1(D3)/DAT2(D2) lines, then re-run CMD0.
@@ -3534,7 +3586,7 @@ static void HandleCommand(const char* line)
         tt_shim_gpio_pull_up(3);    // SD_DAT1 -> Daisy D3
         tt_shim_gpio_pull_up(2);    // SD_DAT2 -> Daisy D2
         System::Delay(5);           // let the ~40k pull-ups settle
-        hw.PrintLine("DAT1(D3)+DAT2(D2) internal pull-ups ON -- re-running CMD0:");
+        TtPrintLine("DAT1(D3)+DAT2(D2) internal pull-ups ON -- re-running CMD0:");
         TestSd();                   // TestSd never touches D2/D3, so the pull-ups persist through it.
         return;
     }
@@ -3558,10 +3610,10 @@ static void HandleCommand(const char* line)
             for(int i = 0; i < 16 && r == 0xFF; i++) r = SdByte(0xFF);
             sd_cs.Write(true);
             SdByte(0xFF);
-            hw.PrintLine("sdreset attempt %d: CMD0 = 0x%02X", attempt + 1, r);
+            TtPrintLine("sdreset attempt %d: CMD0 = 0x%02X", attempt + 1, r);
             System::Delay(10);
         }
-        hw.PrintLine(r == 0x01 ? "  RECOVERED -> firmware reset works (no hardware needed)"
+        TtPrintLine(r == 0x01 ? "  RECOVERED -> firmware reset works (no hardware needed)"
                                : "  still 0xFF -> card POR hung; needs a VDD power-cycle (load switch)");
         g_sd_r1 = r;
         return;
@@ -3584,17 +3636,17 @@ static void HandleCommand(const char* line)
         for(int i = 0; i < 16; i++) { uint8_t b = SdByte(0xFF); if(b != 0x00) nz++; last = b; }
         sd_cs.Write(true);
         SdByte(0xFF);
-        hw.PrintLine("MISO pull-DOWN, CMD0: last=0x%02X, non-zero bytes=%d of 16", last, nz);
-        hw.PrintLine("  all 0x00  -> card is NOT driving MISO (silent / no DAT0 contact)");
-        hw.PrintLine("  any 1-bits-> card IS driving MISO high (alive, overpowers pull-down)");
+        TtPrintLine("MISO pull-DOWN, CMD0: last=0x%02X, non-zero bytes=%d of 16", last, nz);
+        TtPrintLine("  all 0x00  -> card is NOT driving MISO (silent / no DAT0 contact)");
+        TtPrintLine("  any 1-bits-> card IS driving MISO high (alive, overpowers pull-down)");
         return;
     }
     if(strcmp(line, "scktoggle") == 0)  // toggle D6 ALONE, 50%% duty ~250 kHz, 8 s -- scope-free amplitude test.
     {
         tt_shim_gpio_init(6);
         tt_shim_gpio_set_dir(6, 1);      // push-pull output
-        hw.PrintLine("D6 toggling 50%% ~250 kHz for 30 s. DMM (DC V) on D6->GND:");
-        hw.PrintLine("  ~1.6 V = reaching full 3.3 V (clock FINE)  |  ~0.3 V = stuck at ~600 mV (clock WEAK)");
+        TtPrintLine("D6 toggling 50%% ~250 kHz for 30 s. DMM (DC V) on D6->GND:");
+        TtPrintLine("  ~1.6 V = reaching full 3.3 V (clock FINE)  |  ~0.3 V = stuck at ~600 mV (clock WEAK)");
         uint32_t t0 = System::GetNow();
         while(System::GetNow() - t0 < 30000)
         {
@@ -3603,7 +3655,7 @@ static void HandleCommand(const char* line)
             tt_shim_gpio_put(6, 0);
             System::DelayUs(2);
         }
-        hw.PrintLine("scktoggle done (D6 left low)");
+        TtPrintLine("scktoggle done (D6 left low)");
         return;
     }
     if(strncmp(line, "fsend ", 6) == 0)   // async file -> host (non-blocking, foreground-paced over CDC)
@@ -3614,25 +3666,25 @@ static void HandleCommand(const char* line)
     if(strcmp(line, "levels") == 0)   // RMS of DRY vs WET since the last call -> loudness match (not peaks)
     {
         uint32_t n = g_lvl_n;
-        if(n == 0) { hw.PrintLine("levels: no samples — play, then `levels` again"); return; }
+        if(n == 0) { TtPrintLine("levels: no samples — play, then `levels` again"); return; }
         double rd = sqrt(g_lvl_dry / (double)n), rw = sqrt(g_lvl_wet / (double)n);
         g_lvl_dry = g_lvl_wet = 0.0; g_lvl_n = 0;   // reset the window
         double ddb = 20.0 * log10(rd > 1e-9 ? rd : 1e-9);
         double wdb = 20.0 * log10(rw > 1e-9 ? rw : 1e-9);
-        hw.PrintLine("levels n=%lu (%.2fs)  DRY=%.1f  WET=%.1f dBFS RMS  WET-DRY=%+.2f dB",
+        TtPrintLine("levels n=%lu (%.2fs)  DRY=%.1f  WET=%.1f dBFS RMS  WET-DRY=%+.2f dB",
                      (unsigned long)n, (double)n / 48000.0, ddb, wdb, wdb - ddb);
         return;
     }
     if(strncmp(line, "bklevel ", 8) == 0)
     {
         backing_set_level((float)atof(line + 8));
-        hw.PrintLine("bklevel=%.2f", (double)backing_level());
+        TtPrintLine("bklevel=%.2f", (double)backing_level());
         return;
     }
     if(strncmp(line, "lplevel ", 8) == 0)
     {
         looper_set_level((float)atof(line + 8));
-        hw.PrintLine("lplevel=%.2f", (double)looper_level());
+        TtPrintLine("lplevel=%.2f", (double)looper_level());
         return;
     }
 
@@ -3644,8 +3696,8 @@ static void HandleCommand(const char* line)
         // Reboot INTO USB drive mode so the host (the studio's Sync) can write the card. Audio stops and
         // the pedal returns as a USB mass-storage disk; ejecting it on the host resets it back to normal
         // (auto-return, bench-verified 2026-11-27). A power cycle is only the fallback.
-        hw.PrintLine(">> entering USB drive mode -- resetting; the pedal will mount as a disk.");
-        hw.PrintLine(">> eject it on the host to return to normal (power-cycle if it doesn't).");
+        TtPrintLine(">> entering USB drive mode -- resetting; the pedal will mount as a disk.");
+        TtPrintLine(">> eject it on the host to return to normal (power-cycle if it doesn't).");
         System::Delay(40);                // let the line flush over CDC before the reset
         RebootToDriveMode();              // never returns
         return;
@@ -3666,24 +3718,24 @@ static void HandleCommand(const char* line)
             const ChanIr& c = g_irc[ch];
             const int     i = g_preset_idx[ch];
             dsp_chain_command(ch == CH_B ? "b.dump" : "a.dump");
-            hw.PrintLine("--- CH %c board ---", L - 32);
-            hw.PrintLine("    %c.preset    = %s  [%d/%d]  kind=%s", L,
+            TtPrintLine("--- CH %c board ---", L - 32);
+            TtPrintLine("    %c.preset    = %s  [%d/%d]  kind=%s", L,
                          (g_preset_count > 0 && i >= 0) ? dsp_chain_preset_name(i) : "-", i + 1, g_preset_count,
                          dsp_chain_kind_name(dsp_chain_kind(ch)));
-            hw.PrintLine("    %c.ir        = %s%s (%d taps)", L, c.active ? "" : "!", c.active ? c.name : "none", c.len);
-            hw.PrintLine("    %c.ir.dry    = %6.2f    [0..1]  HP 2.5 kHz dry blend (0 = pure IR)", L, (double)c.dry);
-            hw.PrintLine("    %c.ir.norm   = %6d    [0..1]  IR normalised to 0 dB in-band (x%.4f applied)", L,
+            TtPrintLine("    %c.ir        = %s%s (%d taps)", L, c.active ? "" : "!", c.active ? c.name : "none", c.len);
+            TtPrintLine("    %c.ir.dry    = %6.2f    [0..1]  HP 2.5 kHz dry blend (0 = pure IR)", L, (double)c.dry);
+            TtPrintLine("    %c.ir.norm   = %6d    [0..1]  IR normalised to 0 dB in-band (x%.4f applied)", L,
                          c.norm ? 1 : 0, (double)c.norm_applied);
-            hw.PrintLine("    %c.comp.auto = %6d    [0..1]  comp auto-makeup", L, dsp_chain_comp_auto(ch) ? 1 : 0);
-            hw.PrintLine("    %c.byp.level = %6.2f    [0..8]  bypass make-up (1.00 = true unity)", L,
+            TtPrintLine("    %c.comp.auto = %6d    [0..1]  comp auto-makeup", L, dsp_chain_comp_auto(ch) ? 1 : 0);
+            TtPrintLine("    %c.byp.level = %6.2f    [0..8]  bypass make-up (1.00 = true unity)", L,
                          (double)dsp_chain_byp_level(ch));
         }
-        hw.PrintLine("--- board ---");
-        hw.PrintLine("    bk.level    = %6.2f    [0..2]  backing bed", (double)backing_level());
-        hw.PrintLine("    lp.level    = %6.2f    [0..2]  looper playback", (double)looper_level());
-        hw.PrintLine("    heap        = %lu / %lu B  (D2 SRAM high-water: 2 convolvers + CH B FX)",
+        TtPrintLine("--- board ---");
+        TtPrintLine("    bk.level    = %6.2f    [0..2]  backing bed", (double)backing_level());
+        TtPrintLine("    lp.level    = %6.2f    [0..2]  looper playback", (double)looper_level());
+        TtPrintLine("    heap        = %lu / %lu B  (D2 SRAM high-water: 2 convolvers + CH B FX)",
                      (unsigned long)HeapUsed(), (unsigned long)(kHeapLimit - 0x30008000u));
-        hw.PrintLine("    bypass=%s  tuner=%s  phantom=%s  focus=%c", g_dsp_bypass ? "on" : "off",
+        TtPrintLine("    bypass=%s  tuner=%s  phantom=%s  focus=%c", g_dsp_bypass ? "on" : "off",
                      g_tuner_on ? "on" : "off", g_phantom_on ? "on" : "off", dsp_chain_ch_letter(g_focus));
         return;
     }
@@ -3692,37 +3744,37 @@ static void HandleCommand(const char* line)
     // language from the Pico build -- "bypass on", "eq.low 3", "comp off" and so on. It returns
     // false for anything it does not recognise.
     if(!dsp_chain_command(line))
-        hw.PrintLine("? '%s' -- try 'help'", line);
+        TtPrintLine("? '%s' -- try 'help'", line);
     g_oled_dirty = true;
 }
 
 static void PrintFullReport()
 {
-    hw.PrintLine("");
-    hw.PrintLine("--- Tone Trixter Seed3 bring-up (on demand) ---");
-    hw.PrintLine("  [1] board      : %s", g_board_ok ? "Daisy Seed3   PASS" : "WRONG         FAIL");
-    hw.PrintLine("  [2] i2c 0x%02X   : %s", tt::kOledI2cAddr,
+    TtPrintLine("");
+    TtPrintLine("--- Tone Trixter Seed3 bring-up (on demand) ---");
+    TtPrintLine("  [1] board      : %s", g_board_ok ? "Daisy Seed3   PASS" : "WRONG         FAIL");
+    TtPrintLine("  [2] i2c 0x%02X   : %s", tt::kOledI2cAddr,
                  g_i2c_ok ? "FOUND         PASS" : "absent        FAIL");
-    hw.PrintLine("  [3] inputs     : bypass%c tuner%c  enc SW%c   (# = pressed)",
+    TtPrintLine("  [3] inputs     : bypass%c tuner%c  enc SW%c   (# = pressed)",
                  inputs[0].gpio.Read() ? '.' : '#', inputs[1].gpio.Read() ? '.' : '#',
                  g_enc.Pressed() ? '#' : '.');
-    hw.PrintLine("  [4] microSD    : CMD0=0x%02X %s · card-detect %s", g_sd_r1,
+    TtPrintLine("  [4] microSD    : CMD0=0x%02X %s · card-detect %s", g_sd_r1,
                  g_sd_ok ? "PASS" : (g_sd_r1 == 0x00 ? "MISO STUCK LOW" : "no card"),
                  g_sd_cd ? "HIGH" : "LOW");
-    hw.PrintLine("  display        : %s", oled_ok ? "initialised" : "not running");
-    hw.PrintLine("  [5] audio      : sr=%d blk=%lu cb=%lu clips=%lu dsp=%s",
+    TtPrintLine("  display        : %s", oled_ok ? "initialised" : "not running");
+    TtPrintLine("  [5] audio      : sr=%d blk=%lu cb=%lu clips=%lu dsp=%s",
                  (int)hw.AudioSampleRate(), (unsigned long)g_cb_size,
                  (unsigned long)g_cb_count, (unsigned long)g_clips,
                  g_dsp_bypass ? "BYPASS" : "ENGAGED");
-    hw.PrintLine("  [6] SD/preset  : %s", g_sd_status);
+    TtPrintLine("  [6] SD/preset  : %s", g_sd_status);
     CrashPrintKept();   // why the last reset happened (watchdog/fault record kept from boot)
     for(int ch = 0; ch < TT_N_CH; ch++)
-        hw.PrintLine("  [6] CH %c IR    : %s (%d taps)", ch == CH_B ? 'B' : 'A',
+        TtPrintLine("  [6] CH %c IR    : %s (%d taps)", ch == CH_B ? 'B' : 'A',
                      g_irc[ch].active ? g_irc[ch].name : "none loaded", g_irc[ch].len);
-    hw.PrintLine("  ⚠ audio tests need the 9 V JACK. On USB the rail sits ~4.9 V and the");
-    hw.PrintLine("    op-amp daughter is outside its common-mode range.");
-    hw.PrintLine("  encoder: hold 2 s = stats (cpu, clips, ring) · hold 5 s = DFU · held at POWER-UP = USB drive");
-    hw.PrintLine("-----------------------------------------------");
+    TtPrintLine("  ⚠ audio tests need the 9 V JACK. On USB the rail sits ~4.9 V and the");
+    TtPrintLine("    op-amp daughter is outside its common-mode range.");
+    TtPrintLine("  encoder: hold 2 s = stats (cpu, clips, ring) · hold 5 s = DFU · held at POWER-UP = USB drive");
+    TtPrintLine("-----------------------------------------------");
 }
 
 // =====================================================================================================
@@ -3936,26 +3988,26 @@ int main(void)
     // block on the host, so battery/adapter boot is unaffected (2026-09-27).
     System::Delay(400);
     for(int i = 0; i < 6; i++)
-        hw.PrintLine("");
+        TtPrintLine("");
 
-    hw.PrintLine("=============================================");
-    hw.PrintLine(" Tone Trixter -- Daisy Seed3 bring-up");
-    hw.PrintLine(" built " __DATE__ " " __TIME__);
-    hw.PrintLine("=============================================");
+    TtPrintLine("=============================================");
+    TtPrintLine(" Tone Trixter -- Daisy Seed3 bring-up");
+    TtPrintLine(" built " __DATE__ " " __TIME__ "  build id %s", tt_build_id);
+    TtPrintLine("=============================================");
 
     CrashReportAtBoot();     // print + clear any watchdog/fault record that survived the last reset
 
     int failures = 0;
 
-    hw.PrintLine("");
-    hw.PrintLine("[1] board identity");
+    TtPrintLine("");
+    TtPrintLine("[1] board identity");
     bool board_ok = CheckBoard();
-    hw.PrintLine("  %s", board_ok ? "PASS" : "FAIL -- expected Daisy Seed3");
+    TtPrintLine("  %s", board_ok ? "PASS" : "FAIL -- expected Daisy Seed3");
     g_board_ok = board_ok;
     failures += board_ok ? 0 : 1;
 
-    hw.PrintLine("");
-    hw.PrintLine("[2] I2C1 bus scan (SCL=D%d SDA=D%d)", tt::kOledScl, tt::kOledSda);
+    TtPrintLine("");
+    TtPrintLine("[2] I2C1 bus scan (SCL=D%d SDA=D%d)", tt::kOledScl, tt::kOledSda);
     I2CHandle&        i2c = g_i2c_h;      // file-scope, so `i2c <khz>` can re-init it live
     I2CHandle::Config& cfg = g_i2c_cfg;
     cfg.periph         = I2CHandle::Config::Peripheral::I2C_1;
@@ -3985,17 +4037,17 @@ int main(void)
 
     bool i2c_ok = false;
     if(i2c.Init(cfg) != I2CHandle::Result::OK)
-        hw.PrintLine("  I2C init FAILED");
+        TtPrintLine("  I2C init FAILED");
     else
     {
         i2c_ok = ScanI2c(i2c);
         // bring up the TPA6130A2 headphone monitor (bus up, OLED or not) -- verified, see HpAmpVerify
         const bool hp_ok = HpAmpApplyVerified(5);
-        hw.PrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 %s (`hpvol`/`hp` to adjust)",
+        TtPrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 %s (`hpvol`/`hp` to adjust)",
                      g_hp_on ? "dual-mono ON" : "off", g_hp_vol,
                      hp_ok ? "verified" : "!! NOT VERIFIED -- rechecked after boot");
     }
-    hw.PrintLine("  %s", i2c_ok ? "PASS" : "FAIL");
+    TtPrintLine("  %s", i2c_ok ? "PASS" : "FAIL");
     g_i2c_ok = i2c_ok;
     failures += i2c_ok ? 0 : 1;
 
@@ -4007,14 +4059,14 @@ int main(void)
         tt_oled_init(i2c, tt::kOledI2cAddr);
         oled_ok = true;
         menu_init();
-        hw.PrintLine("  display initialised (batched page writes)");
+        TtPrintLine("  display initialised (batched page writes)");
         OledBoot("starting...");
     }
 
 
-    hw.PrintLine("");
+    TtPrintLine("");
     OledBoot("inputs");
-    hw.PrintLine("[3] digital inputs -- all active LOW, internal pull-ups");
+    TtPrintLine("[3] digital inputs -- all active LOW, internal pull-ups");
 
     for(size_t i = 0; i < kNumInputs; i++)
         inputs[i].gpio.Init(tt::P(inputs[i].pin), GPIO::Mode::INPUT, GPIO::Pull::PULLUP);
@@ -4024,7 +4076,7 @@ int main(void)
     g_phantom_en.Init(tt::P(tt::kPhantomEn), GPIO::Mode::OUTPUT);
     g_phantom_en.Write(false);
     g_phantom_ready = true;
-    hw.PrintLine("  phantom 48V enable (D26) driven LOW -- OFF until a CH B voice/ref preset with phantom: on");
+    TtPrintLine("  phantom 48V enable (D26) driven LOW -- OFF until a CH B voice/ref preset with phantom: on");
 
     g_enc.Init(tt::P(tt::kEncA), tt::P(tt::kEncB), tt::P(tt::kEncSw));
 
@@ -4035,7 +4087,7 @@ int main(void)
     System::Delay(2);   // let the pull-ups settle before sampling the rest state
     g_q_rest = (uint8_t)((g_enc_a.Read() ? 2 : 0) | (g_enc_b.Read() ? 1 : 0));
     g_q_prev = g_q_rest;
-    hw.PrintLine("  encoder rest state A/B = %d%d", (g_q_rest >> 1) & 1, g_q_rest & 1);
+    TtPrintLine("  encoder rest state A/B = %d%d", (g_q_rest >> 1) & 1, g_q_rest & 1);
 
     // ⚠ 10 kHz sampler. Prescaler is 0 out of Init(), so GetFreq() reports the raw 2x-PClk1 tick
     // rate; dividing that down to 1 MHz and reloading every 100 ticks lands on 10 kHz whatever the
@@ -4053,11 +4105,11 @@ int main(void)
         g_enc_tim.SetPeriod(99);                            // -> 10 kHz
         g_enc_tim.SetCallback(EncTick, nullptr);
         g_enc_tim.Start();
-        hw.PrintLine("  encoder sampler: TIM4 @ 10 kHz (base %lu Hz)", (unsigned long)base);
+        TtPrintLine("  encoder sampler: TIM4 @ 10 kHz (base %lu Hz)", (unsigned long)base);
     }
     else
     {
-        hw.PrintLine("  ⚠ encoder sampler FAILED to init -- detents will be missed");
+        TtPrintLine("  ⚠ encoder sampler FAILED to init -- detents will be missed");
     }
     tuner_init(48000.f);
 
@@ -4071,29 +4123,29 @@ int main(void)
     for(size_t i = 0; i < kNumInputs; i++)
     {
         inputs[i].last = inputs[i].gpio.Read();
-        hw.PrintLine("  D%-2d %-14s idle=%s",
+        TtPrintLine("  D%-2d %-14s idle=%s",
                      inputs[i].pin,
                      inputs[i].name,
                      inputs[i].last ? "HIGH (ok)" : "LOW  <- shorted to ground, or held down");
     }
-    hw.PrintLine("  (HIGH is also what an UNCONNECTED pin reads. Until the encoder and");
-    hw.PrintLine("   footswitches are wired this proves the pull-ups, not the wiring.)");
+    TtPrintLine("  (HIGH is also what an UNCONNECTED pin reads. Until the encoder and");
+    TtPrintLine("   footswitches are wired this proves the pull-ups, not the wiring.)");
 
-    hw.PrintLine("");
+    TtPrintLine("");
     OledBoot("microSD");
 #ifdef TT_SD_SDMMC
-    hw.PrintLine("[4] microSD -- native SDMMC1 (EXPERIMENTAL build), SD-mode identify");
+    TtPrintLine("[4] microSD -- native SDMMC1 (EXPERIMENTAL build), SD-mode identify");
 #else
-    hw.PrintLine("[4] microSD -- bit-banged SPI, CMD0");
+    TtPrintLine("[4] microSD -- bit-banged SPI, CMD0");
 #endif
     bool sd_ok = TestSd();
-    hw.PrintLine("  %s", sd_ok ? "PASS" : "FAIL (expected until the card + module are in)");
+    TtPrintLine("  %s", sd_ok ? "PASS" : "FAIL (expected until the card + module are in)");
     g_sd_ok = sd_ok;
     failures += sd_ok ? 0 : 1;
 
-    hw.PrintLine("");
+    TtPrintLine("");
     OledBoot("audio");
-    hw.PrintLine("[5] audio passthrough");
+    TtPrintLine("[5] audio passthrough");
     // ⚠ Do NOT call SetAudioSampleRate here. 48 kHz is already libDaisy's default, the working
     // passthrough never called it, and the seed3-updates branch modifies sai.h -- so it is a new
     // variable touching the SAI for no benefit. Removed 2026-09-05 while chasing silent output.
@@ -4122,10 +4174,10 @@ int main(void)
         p.PLL3.PLL3VCOSEL = RCC_PLL3VCOWIDE;
         p.Sai1ClockSelection = RCC_SAI1CLKSOURCE_PLL3;
         if(HAL_RCCEx_PeriphCLKConfig(&p) == HAL_OK)
-            hw.PrintLine("  SOF-prep: SAI1 clock -> %lu Hz (target 49152000; was ~49166667)",
+            TtPrintLine("  SOF-prep: SAI1 clock -> %lu Hz (target 49152000; was ~49166667)",
                          (unsigned long)HAL_RCCEx_GetPeriphCLKFreq(RCC_PERIPHCLK_SAI1));
         else
-            hw.PrintLine("  SOF-prep: PLL3 reconfig FAILED — audio clock unchanged (~+299 ppm)");
+            TtPrintLine("  SOF-prep: PLL3 reconfig FAILED — audio clock unchanged (~+299 ppm)");
     }
 
     hw.StartAudio(AudioCb);
@@ -4144,41 +4196,41 @@ int main(void)
 
     // Report what the hardware ACTUALLY runs at, rather than what we asked for. If these disagree
     // with 48000 / kBlock, that is the bug rather than anything in the chain.
-    hw.PrintLine("  actual: %d Hz, block %u, IN 1 -> OUT 1+2",
+    TtPrintLine("  actual: %d Hz, block %u, IN 1 -> OUT 1+2",
                  (int)hw.AudioSampleRate(), (unsigned)hw.AudioBlockSize());
-    hw.PrintLine("  DSP chain loaded, GLOBAL BYPASS ON -- pure passthrough");
-    hw.PrintLine("  IR: none (loads from SD when a preset asks)");
-    hw.PrintLine("  ⚠ 0 dBFS is the CODEC ceiling (1.8 V pk), not the buffer's limit");
+    TtPrintLine("  DSP chain loaded, GLOBAL BYPASS ON -- pure passthrough");
+    TtPrintLine("  IR: none (loads from SD when a preset asks)");
+    TtPrintLine("  ⚠ 0 dBFS is the CODEC ceiling (1.8 V pk), not the buffer's limit");
 
-    hw.PrintLine("");
+    TtPrintLine("");
     OledBoot("presets + IR");
-    hw.PrintLine("[6] SD card: presets and IR");
+    TtPrintLine("[6] SD card: presets and IR");
     if(FATFS_LinkDriver(&tt_sd_driver, g_sd_path) != 0)
     {
-        hw.PrintLine("  FATFS_LinkDriver failed");
+        TtPrintLine("  FATFS_LinkDriver failed");
         snprintf(g_sd_status, sizeof(g_sd_status), "LinkDriver failed");
     }
     else if(f_mount(&g_fs, g_sd_path, 1) != FR_OK)
     {
-        hw.PrintLine("  no filesystem (card absent or not FAT?) -- passthrough only");
+        TtPrintLine("  no filesystem (card absent or not FAT?) -- passthrough only");
         snprintf(g_sd_status, sizeof(g_sd_status), "f_mount FAILED (not FAT / read error)");
     }
     else
     {
         g_sd_mounted = true;
-        hw.PrintLine("  mounted at \"%s\"", g_sd_path);
+        TtPrintLine("  mounted at \"%s\"", g_sd_path);
 
         if(tt_store_load())
         {
             const Preset* pr = tt_store_presets(&g_preset_count);
-            hw.PrintLine("  %d preset(s) from the card", g_preset_count);
+            TtPrintLine("  %d preset(s) from the card", g_preset_count);
 
             // Power-on headphone volume from config.txt `hp.vol` (BOOT only -- a card reload after a
             // Sync keeps whatever the knob is at). The post-boot HP rechecks verify against g_hp_vol.
             if(tt_store_hp_vol() >= 0)
             {
                 app_hp_vol_set(tt_store_hp_vol());
-                hw.PrintLine("  HP volume %d/63 (config.txt hp.vol)", g_hp_vol);
+                TtPrintLine("  HP volume %d/63 (config.txt hp.vol)", g_hp_vol);
             }
 
             // ⚠ INSTALL them into the chain. Reading presets is not the same as installing them:
@@ -4193,16 +4245,16 @@ int main(void)
         }
         else
         {
-            hw.PrintLine("  no presets file -- built-in defaults");
+            TtPrintLine("  no presets file -- built-in defaults");
             snprintf(g_sd_status, sizeof(g_sd_status), "mounted, NO /tonetrix/presets.txt");
         }
 
         OledBoot("backing tracks");
         backing_scan();
-        hw.PrintLine("  %d backing track(s)", backing_count());
+        TtPrintLine("  %d backing track(s)", backing_count());
         IrScan();
-        hw.PrintLine("  %d IR file(s) in /tonetrix/ir", g_ir_file_count);
-        hw.PrintLine("  %d song(s) -- hold the tuner switch for song select", tt_store_song_count());
+        TtPrintLine("  %d IR file(s) in /tonetrix/ir", g_ir_file_count);
+        TtPrintLine("  %d song(s) -- hold the tuner switch for song select", tt_store_song_count());
     }
     // Back from a studio Sync? Restore the preset + bypass the player had before it (see ResumeSave).
     {
@@ -4219,31 +4271,31 @@ int main(void)
                     if(ri != g_preset_idx[ch])
                         SelectPreset(ch, ri);    // audio-safe: audio is already running here
                     if(ch == CH_A) restored_a = true;
-                    hw.PrintLine("  back from Sync: CH %c restored \"%s\"", ch == CH_B ? 'B' : 'A', rname[ch]);
+                    TtPrintLine("  back from Sync: CH %c restored \"%s\"", ch == CH_B ? 'B' : 'A', rname[ch]);
                 }
                 else if(rname[ch][0])
-                    hw.PrintLine("  back from Sync: CH %c preset \"%s\" is gone -- staying on the boot preset",
+                    TtPrintLine("  back from Sync: CH %c preset \"%s\" is gone -- staying on the boot preset",
                                  ch == CH_B ? 'B' : 'A', rname[ch]);
             }
             g_dsp_bypass = restored_a ? rbyp : true;   // CH A gone -> BYPASSED, as before
             g_oled_dirty = true;
-            hw.PrintLine("  back from Sync: bypass %s", g_dsp_bypass ? "ON" : "off");
+            TtPrintLine("  back from Sync: bypass %s", g_dsp_bypass ? "ON" : "off");
         }
         else
-            hw.PrintLine("  ⚠ chain stays BYPASSED at boot. Bypass footswitch toggles it.");
+            TtPrintLine("  ⚠ chain stays BYPASSED at boot. Bypass footswitch toggles it.");
     }
 
-    hw.PrintLine("");
-    hw.PrintLine("---------------------------------------------");
+    TtPrintLine("");
+    TtPrintLine("---------------------------------------------");
     if(failures == 0)
-        hw.PrintLine(" ALL AUTOMATED CHECKS PASSED");
+        TtPrintLine(" ALL AUTOMATED CHECKS PASSED");
     else
-        hw.PrintLine(" %d CHECK(S) FAILED -- see above", failures);
-    hw.PrintLine("---------------------------------------------");
-    hw.PrintLine("");
-    hw.PrintLine("Live input monitor. Turn the encoder, press the switches.");
-    hw.PrintLine("Onboard LED blinks once a second while this loop runs.");
-    hw.PrintLine("");
+        TtPrintLine(" %d CHECK(S) FAILED -- see above", failures);
+    TtPrintLine("---------------------------------------------");
+    TtPrintLine("");
+    TtPrintLine("Live input monitor. Turn the encoder, press the switches.");
+    TtPrintLine("Onboard LED blinks once a second while this loop runs.");
+    TtPrintLine("");
 
     // ⚠ The encoder is quadrature: one detent produces transitions on BOTH A and B. Seeing only
     // one of them move is the classic signature of a single bad joint, which is exactly why these
@@ -4286,7 +4338,7 @@ int main(void)
             if(!HpAmpVerify())
             {
                 const bool ok = HpAmpApplyVerified(3);
-                hw.PrintLine("  HP amp lost its config -- re-applied: %s", ok ? "verified" : "!! still not verified");
+                TtPrintLine("  HP amp lost its config -- re-applied: %s", ok ? "verified" : "!! still not verified");
             }
         }
 
@@ -4304,7 +4356,7 @@ int main(void)
             const bool released_edge = (now != in.last) && now;
             if(now != in.last)
             {
-                hw.PrintLine("  %-14s %s", in.name, now ? "released" : "PRESSED");
+                TtPrintLine("  %-14s %s", in.name, now ? "released" : "PRESSED");
                 in.last = now;
             }
             if(pressed_edge)
@@ -4352,7 +4404,7 @@ int main(void)
             {
                 g_dsp_bypass = !g_dsp_bypass;       // undo the left press: it was half of the chord
                 g_oled_dirty = true;
-                hw.PrintLine("  >> DSP %s (undo: that press was the record chord)",
+                TtPrintLine("  >> DSP %s (undo: that press was the record chord)",
                              g_dsp_bypass ? "BYPASSED" : "ENGAGED");
             }
             else if(right_first && g_song == SongState::Play && SongIsLooping())
@@ -4397,7 +4449,7 @@ int main(void)
                             g_dsp_bypass = !g_dsp_bypass;
                             left_flipped = true;
                             g_oled_dirty = true;
-                            hw.PrintLine("  >> DSP %s%s",
+                            TtPrintLine("  >> DSP %s%s",
                                          g_dsp_bypass ? "BYPASSED" : "ENGAGED",
                                          (!g_dsp_bypass && g_irc[CH_A].active) ? " (with IR)" : "");
                         }
@@ -4434,7 +4486,7 @@ int main(void)
                             g_tune_cand  = -1;
                             g_tune_aud_at = 0;
                             g_oled_dirty = true;
-                            hw.PrintLine("  >> TUNER %s", g_tuner_on ? "ON" : "off");
+                            TtPrintLine("  >> TUNER %s", g_tuner_on ? "ON" : "off");
                         }
                         break;
                     case SongState::Select:
@@ -4482,7 +4534,7 @@ int main(void)
             if(first_report)
             {
                 first_report = false;
-                hw.PrintLine("");
+                TtPrintLine("");
             }
 
             // ⚠ THIS LINE IS THE REAL REPORT, not a convenience.
@@ -4492,7 +4544,7 @@ int main(void)
             // (seen as "===========$$" 2026-09-05). Anything a person needs to read must therefore
             // appear HERE, in a line that repeats. Adding a check above without adding it here
             // makes it invisible in practice.
-            hw.PrintLine("[%lus] board=%s · i2c 0x%02X=%s · sd CMD0=0x%02X %s · %s",
+            TtPrintLine("[%lus] board=%s · i2c 0x%02X=%s · sd CMD0=0x%02X %s · %s",
                          (unsigned long)(t / 1000),
                          board_ok ? "Seed3 ok" : "WRONG",
                          tt::kOledI2cAddr,
@@ -4500,14 +4552,14 @@ int main(void)
                          g_sd_r1,
                          sd_ok ? "ok" : (g_sd_r1 == 0x00 ? "MISO-LOW!" : "no-card"),
                          g_sd_cd ? "cd=HIGH" : "cd=LOW");
-            hw.PrintLine("        us: flush=%lu(%dpg) render=%lu svc=%lu loop=%lu per=%lums w=%lu",
+            TtPrintLine("        us: flush=%lu(%dpg) render=%lu svc=%lu loop=%lu per=%lums w=%lu",
                          (unsigned long)g_t_flush, oled_last_pages(),
                          (unsigned long)g_t_render,
                          (unsigned long)g_t_service, (unsigned long)g_t_loop,
                          (unsigned long)g_t_period, (unsigned long)g_t_wraps);
-            hw.PrintLine("        cpu: %d%% avg  %d%% peak   (audio callback vs block period)",
+            TtPrintLine("        cpu: %d%% avg  %d%% peak   (audio callback vs block period)",
                          (int)(g_cpu_avg + 0.5f), (int)(g_cpu_pk + 0.5f));
-            hw.PrintLine("        enc: tick=%lu trans=%lu cnt=%ld raw=%d%d rest=%d%d sub=%d det=%d seen=%c%c%c%c",
+            TtPrintLine("        enc: tick=%lu trans=%lu cnt=%ld raw=%d%d rest=%d%d sub=%d det=%d seen=%c%c%c%c",
                          (unsigned long)g_enc_ticks, (unsigned long)g_enc_trans,
                          (long)g_enc_total,
                          (g_enc_raw >> 1) & 1, g_enc_raw & 1,
@@ -4519,7 +4571,7 @@ int main(void)
                          (g_enc_seen & 8) ? '3' : '.');     // 11
             g_enc_ticks = 0;
             g_enc_trans = 0;
-            hw.PrintLine("        audio: sr=%d blk=%lu cb=%lu clips=%lu dsp=%s",
+            TtPrintLine("        audio: sr=%d blk=%lu cb=%lu clips=%lu dsp=%s",
                          (int)hw.AudioSampleRate(),
                          (unsigned long)g_cb_size,
                          (unsigned long)g_cb_count,
@@ -4607,18 +4659,18 @@ int main(void)
             if(cd_now && !cd_last)              // inserted
             {
                 System::Delay(60);             // contact settle before talking to the card
-                hw.PrintLine("  SD card inserted -- loading...");
+                TtPrintLine("  SD card inserted -- loading...");
                 ReloadCard();
             }
             else if(!cd_now && cd_last)        // removed
             {
                 if(recorder_active())
-                    hw.PrintLine("!! rec: card pulled mid-take -- take %d kept up to its last 5 s sync",
+                    TtPrintLine("!! rec: card pulled mid-take -- take %d kept up to its last 5 s sync",
                                  recorder_take());
                 recorder_abort();              // no I/O: the card is gone
                 sd_set_offline();
                 g_sd_mounted = false;
-                hw.PrintLine("  SD card removed (re-insert to reload)");
+                TtPrintLine("  SD card removed (re-insert to reload)");
             }
             cd_last = cd_now;
         }
@@ -4668,7 +4720,7 @@ int main(void)
             {
                 last_raw = raw;
                 last_at  = now_ms;
-                hw.PrintLine("  A=%d B=%d   (D15=A, D16=B; 1 = released/open)",
+                TtPrintLine("  A=%d B=%d   (D15=A, D16=B; 1 = released/open)",
                              (raw >> 1) & 1, raw & 1);
             }
         }
@@ -4677,7 +4729,7 @@ int main(void)
         g_enc_delta = 0;
         CRUMB();
         if(inc != 0 && g_enc_dbg)
-            hw.PrintLine("  enc %+ld  (total %ld)", (long)inc, (long)g_enc_total);
+            TtPrintLine("  enc %+ld  (total %ld)", (long)inc, (long)g_enc_total);
 
         // Switch-down time, shared by QUICK VOLUME (below) and the hold/click handling after it.
         static uint32_t sw_down_at = 0;
@@ -4795,7 +4847,7 @@ int main(void)
                     OledLine(7, "  power-cycle to exit");
                     oled_flush();
                 }
-                hw.PrintLine("Entering DFU bootloader -- run: make program-dfu");
+                TtPrintLine("Entering DFU bootloader -- run: make program-dfu");
                 recorder_stop();
                 System::Delay(400);
                 // ⚠ DAISY, not STM. With APP_TYPE = BOOT_SRAM the app is loaded by the Daisy
@@ -4906,7 +4958,7 @@ int main(void)
                     g_focus          = (g_focus == CH_A) ? CH_B : CH_A;
                     g_preset_pending = -1;       // a half-turned preset belonged to the other channel
                     g_oled_dirty     = true;
-                    hw.PrintLine("  >> focus CH %c (%s)", g_focus == CH_B ? 'B' : 'A',
+                    TtPrintLine("  >> focus CH %c (%s)", g_focus == CH_B ? 'B' : 'A',
                                  dsp_chain_kind_name(dsp_chain_kind(g_focus)));
                 }
                 else

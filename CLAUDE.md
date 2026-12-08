@@ -437,6 +437,12 @@ built into the bypass path. `out.level` is the control for it.
 - **Build:** `make` (libDaisy's Makefile flow). Override the SDK path with
   `make LIBDAISY_DIR=/path/to/libDaisy` if needed.
 - **Flash:** `make program-dfu` — hold BOOT, tap RESET to enter DFU, then run it.
+- **Crash PCs → source, any time later (2026-12-08):** every build gets a unique id (`build_id.c`,
+  recompiled each `make`; printed in the banner and the watchdog crash report as `build=<id>`). Every
+  `program-dfu` — so `make flash-wait` too — first copies the ELF to **`elf_archive/<id>.elf`**
+  (gitignored, local only). Resolve a reported `stuck PC=` with
+  `arm-none-eabi-addr2line -fe elf_archive/<id>.elf 0x<PC>`. The 2026-12-07 14:28 build (before ids) is
+  `elf_archive/20261207-142800-pre-buildid.elf`.
 - **Watch:** `screen /dev/tty.usbmodem* 115200`. ⚠ The diagnostics call **`StartLog(false)`** — they
   never wait for a terminal. The verdict is **re-printed every 5 s** in the monitor loop, so a console
   attached at any time sees the state.

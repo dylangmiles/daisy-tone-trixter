@@ -21,6 +21,7 @@ TARGET = tone_trixter_daisy
 APP_TYPE = BOOT_SRAM
 
 C_SOURCES = \
+	build_id.c \
 	audio/sd_spi.c \
 	audio/sd_diskio.c \
 	audio/wav_load.c \
@@ -109,6 +110,24 @@ include $(SYSTEM_FILES_DIR)/Makefile
 # ⚠ Appended AFTER the include on purpose: libDaisy sets LDFLAGS there, and the link rule expands
 # the variable when it runs, so adding to it here reaches the linker.
 LDFLAGS += -u _printf_float
+
+# BUILD ID + ELF ARCHIVE (2026-12-08). build_id.c recompiles on every `make` with a fresh timestamp id,
+# read back out of the flashed .bin itself (its "TTBUILD=<id>" string) so the archive name can never
+# disagree with the image; the firmware prints it in the banner and the watchdog crash
+# report. Every `program-dfu` (so also `flash` / `flash-wait`) first copies the ELF it is about to flash
+# to elf_archive/<id>.elf (gitignored), so a crash PC from any past build resolves with
+#   arm-none-eabi-addr2line -fe elf_archive/<id>.elf 0x<PC>
+BUILD_ID := $(shell date +%Y%m%d-%H%M%S)
+.PHONY: FORCE archive-elf
+FORCE:
+$(BUILD_DIR)/build_id.o: C_DEFS += -DTT_BUILD_ID=\"$(BUILD_ID)\"
+$(BUILD_DIR)/build_id.o: FORCE
+archive-elf:
+	@id=$$(LC_ALL=C grep -aoE 'TTBUILD=[0-9]{8}-[0-9]{6}' $(BUILD_DIR)/$(TARGET).bin 2>/dev/null | head -1 | cut -d= -f2); \
+	if [ -n "$$id" ] && [ -f $(BUILD_DIR)/$(TARGET).elf ]; then \
+	  mkdir -p elf_archive && cp $(BUILD_DIR)/$(TARGET).elf elf_archive/$$id.elf && echo "archived elf_archive/$$id.elf"; \
+	else echo "archive-elf: no build id / ELF -- nothing archived"; fi
+program-dfu: archive-elf
 
 # Convenience: build then flash in one step. The board must already be in DFU --
 # hold the ENCODER SWITCH for 5 s (see main.cpp), or hold BOOT and tap RESET if
