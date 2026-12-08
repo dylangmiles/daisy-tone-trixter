@@ -570,6 +570,7 @@ extern "C" void     sd_pin_check(void);   // float/short test on the SD lines (f
 #ifdef TT_SD_SDMMC
 extern "C" void     sd_set_verbose(bool v);
 extern "C" uint32_t sd_last_error(void);   // native SDMMC driver only (audio/sd_sdmmc.c)
+extern "C" bool     sd_park(void);         // native SDMMC driver only: park the card before a reset
 #endif
 // Raw GPIO shim (same path the SD bit-bang uses) -- for the `pindrive` static drive test.
 extern "C" void     tt_shim_gpio_init(uint32_t pin);
@@ -3892,6 +3893,9 @@ static void UsbDriveMode(void)
         {
             screen(cap, "host ejected", "resuming...", nullptr);
             System::Delay(300);
+#ifdef TT_SD_SDMMC
+            sd_park();   // ⚠ leave the card idle + the bus quiet: a written card came back MUTE otherwise (2026-12-08)
+#endif
             NVIC_SystemReset();
         }
 

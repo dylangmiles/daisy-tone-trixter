@@ -257,6 +257,28 @@ bool sd_write_blocks(uint32_t lba, const uint8_t *src, uint32_t n)
     return sd_wait_transfer();   // card programs after DATAEND; don't return until it's done
 }
 
+// PARK THE CARD before a software reset (drive mode -> host eject -> NVIC_SystemReset).
+// ⚠ 2026-12-08: after a studio Sync (the host WRITES the card) the eject reset left the card mute -- the next
+// boot's identify got no answer (HAL_SD_Init 0x10000000), retries and CMD0 didn't help, only a VDD power-cycle
+// did (2 of 2 Syncs). A drive-mode round trip with NO writes came back fine. A reset never removes the card's
+// power (Rev B #6 adds switched VDD), so leave it somewhere a fresh identify can reach: wait out any
+// programming (CMD13 until TRANSFER), send CMD0 (GO_IDLE: back to the idle state an identify starts from),
+// then stop the SDMMC clock/power and give the card a moment with the bus quiet. Foreground only (HAL_Delay).
+// Returns whether the card reached TRANSFER first (false = it was still busy or not answering; parked anyway).
+bool sd_park(void)
+{
+    bool idle = false;
+    if (s_ready) {
+        idle = sd_wait_transfer();
+        (void)SDMMC_CmdGoIdleState(hsd1.Instance);
+    }
+    s_ready = false;
+    if (hsd1.State != HAL_SD_STATE_RESET)
+        HAL_SD_DeInit(&hsd1);                 // SDMMC power-off: CK stops, pins back to analog
+    HAL_Delay(100);
+    return idle;
+}
+
 uint32_t sd_sector_count(void)
 {
     return s_ready ? hsd1.SdCard.LogBlockNbr : 0;   // logical 512-byte blocks (SDSC-safe)

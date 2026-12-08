@@ -471,11 +471,11 @@ out.level: 1.0
 
 ---
 
-# studio mic-match IR: walden-match.wav (take 1796730915, made from walden)
+# studio mic-match IR: walden-match.wav (take 1796732585, made from walden); EQ off
 name: walden-match
 ir: walden-match.wav
 in.on: 1
-eq.on: 1
+eq.on: 0
 comp.on: 1
 out.on: 1
 # ⚠ UNITY GAIN STAGING (2026-11-15) — the first preset on it. `ir.norm` normalises the IR to 0 dB in-band on
@@ -488,11 +488,11 @@ out.on: 1
 ir.norm: 1
 comp.auto: 1
 in.level: 1.0
-eq.lo: [60, -2.5]
-eq.mid: [440, -5.0, 2.5]
-eq.hi: [5700, 1.0]
+eq.lo: [120, 0.0]
+eq.mid: [600, -3.5, 1.0]
+eq.hi: [3500, -1.0]
 comp: [-30, 3.0, 10, 400, 0]
-out.level: 1.71
+out.level: 1.78
 pga: 0
 # ⚠ Neve-style transformer saturation (xfmr, Daisy-only). Sits post-EQ / pre-comp. Adds low-order
 # harmonics weighted to the lows/low-mids for "1073" body and warmth -- it thickens, it does NOT

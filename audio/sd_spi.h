@@ -54,6 +54,7 @@ void     sd_pin_check(void);                      // DISCONNECT module first: fl
 // sd_read_block() loops otherwise.
 bool     sd_read_blocks(uint32_t lba, uint8_t *dst, uint32_t n);
 uint32_t sd_last_error(void);                    // last HAL_SD ErrorCode (0 = none)
+bool     sd_park(void);                          // finish writes, CMD0 to idle, stop the bus -- before a reset
 #endif
 
 #ifdef __cplusplus
