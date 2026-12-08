@@ -400,11 +400,12 @@ kind: off
 # ✅ DIALLED ON THE PEDAL 2026-12-07 (singing loud, R39 = 120R / +34 dB preamp): raw input peaks -13..-4 dBFS
 # with NO clipping (only mic taps clip), so in.level 1.0 = no extra gain. The first guess (in.level 3.6,
 # thresh -22) squashed loud phrases by 12-19 dB.
+# 2026-12-08: in.level raised 1.0 -> 1.8 by ear on the pedal (byp.level kept equal).
 name: shure8700-vox
 kind: voice
 phantom: off            # DYNAMIC -- never phantom
-in.level: 1.0
-byp.level: 1.0
+in.level: 1.8
+byp.level: 1.8
 eq.on: on
 eq.hp: 100              # handling noise, plosives
 eq.lo: [200, -2.0]      # proximity-effect boom when sung close

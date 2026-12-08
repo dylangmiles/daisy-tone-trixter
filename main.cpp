@@ -2704,6 +2704,48 @@ static void StallCheckTick(void)
     }
 }
 
+// ⚠ PC SAMPLER (2026-12-07): two hangs in an hour had audio ALIVE and the foreground stuck somewhere
+// past its last CRUMB. TIM7 (100 Hz, lowest priority -> it only ever preempts thread mode or tail-chains
+// onto it) reads the PC/LR the interrupted code was stacked with. Once the main loop has made no pass
+// for 3 s it records them every tick: BKP28R = latest PC, BKP29R = latest LR, BKP30R = the PC 1 s
+// earlier. Boot report prints them; `arm-none-eabi-addr2line -fe build/tone_trixter_daisy.elf <pc>`
+// names the stuck function -- with the ELF of the SAME build that crashed (build/crash_ref.elf).
+extern "C" void PcSampleC(const uint32_t* frame)
+{
+    TIM7->SR = 0;
+    static uint32_t last_iter = 0, ticks = 0;
+    const uint32_t it = g_loop_iter;
+    if(it != last_iter) { last_iter = it; ticks = 0; return; }
+    ++ticks;
+    if(ticks >= 300u)                        // 3 s with no main-loop pass
+    {
+        if(ticks % 100u == 0u) RTC->BKP30R = RTC->BKP28R;
+        RTC->BKP28R = frame[6];              // stacked PC
+        RTC->BKP29R = frame[5];              // stacked LR
+    }
+}
+extern "C" __attribute__((naked)) void TIM7_IRQHandler(void)
+{
+    __asm volatile("tst lr, #4      \n"
+                   "ite eq          \n"
+                   "mrseq r0, msp   \n"
+                   "mrsne r0, psp   \n"
+                   "b PcSampleC     \n");
+}
+static void PcSamplerStart(void)
+{
+    __HAL_RCC_TIM7_CLK_ENABLE();
+    const uint32_t f = HAL_RCC_GetPCLK1Freq() * 2u;   // APB1 timer clock (x2 when the APB is divided)
+    TIM7->PSC  = (f / 10000u) - 1u;                   // 10 kHz count
+    TIM7->ARR  = 99u;                                 // -> 100 Hz
+    TIM7->EGR  = TIM_EGR_UG;
+    TIM7->SR   = 0;
+    TIM7->DIER = TIM_DIER_UIE;
+    HAL_NVIC_SetPriority(TIM7_IRQn, 0x0f, 0);
+    HAL_NVIC_EnableIRQ(TIM7_IRQn);
+    TIM7->CR1  = TIM_CR1_CEN;
+}
+
 // IWDG independent watchdog (~4 s). Once started it cannot be stopped; the monitor loop kicks it, and
 // the long blocking load steps kick it too, so a NORMAL slow load never trips -- only a true hang does.
 static void WatchdogStart(void)
@@ -2811,6 +2853,9 @@ static void CrashReportAtBoot(void)
                        (unsigned long)(st & 0xFFFFFFu), (unsigned long)RTC->BKP27R);
         else
             CRASH_LINE(1, "   no stall record: even the lowest-priority timer was starved -> an ISR ran away");
+        if(RTC->BKP28R)
+            CRASH_LINE(2, "   stuck PC=0x%08lX LR=0x%08lX PC-1s=0x%08lX (addr2line -fe build/crash_ref.elf)",
+                       (unsigned long)RTC->BKP28R, (unsigned long)RTC->BKP29R, (unsigned long)RTC->BKP30R);
     }
     else if(RCC->RSR & (RCC_RSR_BORRSTF | RCC_RSR_PORRSTF))
         snprintf(g_crash_txt[0], sizeof g_crash_txt[0], "power-on / brown-out (no crash record)");
@@ -2818,7 +2863,7 @@ static void CrashReportAtBoot(void)
         snprintf(g_crash_txt[0], sizeof g_crash_txt[0], "reset pin / software reset (no crash record)");
     RCC->RSR |= RCC_RSR_RMVF;   // clear the reset-cause flags so the next boot reads clean
     CrashPhase(PH_IDLE);
-    RTC->BKP25R = 0; RTC->BKP26R = 0; RTC->BKP27R = 0;
+    RTC->BKP25R = 0; RTC->BKP26R = 0; RTC->BKP27R = 0; RTC->BKP28R = 0; RTC->BKP29R = 0; RTC->BKP30R = 0;
 }
 
 // ---- SD recorder: start/stop shared by the footswitch chord, the menu row and the `rec` command ----
@@ -3253,6 +3298,11 @@ static void HandleCommand(const char* line)
         g_tune_aud_at = 0;
         g_oled_dirty = true;
         hw.PrintLine("tuner=%s", g_tuner_on ? "on" : "off");
+        return;
+    }
+    if(strcmp(line, "hpvol") == 0)           // query: copy the number into config.txt hp.vol
+    {
+        hw.PrintLine("hpvol=%d (/63)  -> config.txt  hp.vol: %d", g_hp_vol, g_hp_vol);
         return;
     }
     if(strncmp(line, "hpvol ", 6) == 0)      // TPA6130A2 headphone volume, 6-bit word 0..63
@@ -4123,6 +4173,14 @@ int main(void)
             const Preset* pr = tt_store_presets(&g_preset_count);
             hw.PrintLine("  %d preset(s) from the card", g_preset_count);
 
+            // Power-on headphone volume from config.txt `hp.vol` (BOOT only -- a card reload after a
+            // Sync keeps whatever the knob is at). The post-boot HP rechecks verify against g_hp_vol.
+            if(tt_store_hp_vol() >= 0)
+            {
+                app_hp_vol_set(tt_store_hp_vol());
+                hw.PrintLine("  HP volume %d/63 (config.txt hp.vol)", g_hp_vol);
+            }
+
             // ⚠ INSTALL them into the chain. Reading presets is not the same as installing them:
             // dsp_chain_find_preset() searches the chain's OWN table, so without this it is still
             // looking at the built-ins and returns -1 for every name on the card.
@@ -4205,6 +4263,7 @@ int main(void)
     // Start the watchdog only now -- all the long boot-time card work above is done, so it can't trip
     // on a slow boot. From here a foreground hang >8 s resets the board (and the breadcrumb names it).
     WatchdogStart();
+    PcSamplerStart();
 
     // HP amp re-check for the first seconds of play: if its rail/POR lagged the boot-time write, the
     // config is re-applied (and said so) instead of leaving the headphones silent. See HpAmpVerify.

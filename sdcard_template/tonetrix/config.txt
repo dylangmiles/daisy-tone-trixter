@@ -9,6 +9,8 @@ b.preset: off           # CH B preset at power-on (any kind: inst stomp box / vo
 #                       # b.trim/b.mix) were REMOVED: both channels are in.level -> chain -> out.level,
 #                       # summed at unity, and every level lives in the preset. Old keys warn + are ignored.
 gr_meter: off           # home-screen gain-reduction bar: on / off
+hp.vol: 55              # power-on headphone volume, TPA6130A2 word 0..63 (~2 dB/2 steps; 45 = firmware default).
+                        # Read the live value with the console `hpvol` or the menu HP vol row. Boot only.
 # ES8388 input PGA gain is per-PRESET (see presets.txt `pga:`) — but as of 2026-07-24 every
 # preset runs pga 0 and should stay there: the ADC clips at 1.35 V pk, and gain ahead of it
 # buys no SNR (+18 dB pga measured +17.4 dB more noise). Make up level digitally instead.

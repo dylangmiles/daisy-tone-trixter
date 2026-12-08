@@ -37,6 +37,7 @@ static int    s_songs = 0;
 
 static char   s_boot[TT_N_CH][NAME_MAX] = {"", ""};               // a.preset / b.preset at power-on
 static bool   s_gr = false, s_gr_set = false;
+static int    s_hp_vol = -1;   // config.txt hp.vol (0..63); -1 = not set
 static bool   s_have_config = false;
 
 // --- small text helpers ----------------------------------------------------
@@ -135,6 +136,9 @@ static void parse_config(char *buf) {
                        "out.level now (use b.preset: off for an unused CH B) -- ignored\n", k);
             } else if (strcmp(k, "gr_meter") == 0) {
                 s_gr = parse_bool(v); s_gr_set = true; s_have_config = true;
+            } else if (strcmp(k, "hp.vol") == 0) {
+                int hv = atoi(v);
+                s_hp_vol = hv < 0 ? 0 : hv > 63 ? 63 : hv; s_have_config = true;
             }
         }
         if (!nl) break;
@@ -331,7 +335,7 @@ const char *tt_store_song_backing(int i)   { return (i >= 0 && i < s_songs) ? s_
 
 // --- public API ------------------------------------------------------------
 bool tt_store_load(void) {
-    s_n = 0; s_songs = 0; s_have_config = false; s_gr = false; s_gr_set = false;
+    s_n = 0; s_songs = 0; s_have_config = false; s_gr = false; s_gr_set = false; s_hp_vol = -1;
     s_boot[CH_A][0] = s_boot[CH_B][0] = 0;
 
     static char buf[32768];   // ⚠ was 8192: presets.txt outgrew it on 2026-09-18 (comments count)
@@ -349,6 +353,8 @@ const Preset *tt_store_presets(int *n_out) {
 
 const char *tt_store_boot_preset(int ch) { return s_boot[ch == CH_B ? CH_B : CH_A]; }
 
+int tt_store_hp_vol(void) { return s_hp_vol; }
+
 bool tt_store_gr_meter(bool *was_set) {
     if (was_set) *was_set = s_gr_set;
     return s_gr;
@@ -359,6 +365,7 @@ void tt_store_dump(void) {
     if (s_boot[CH_A][0]) printf(" a.preset=%s", s_boot[CH_A]);
     if (s_boot[CH_B][0]) printf(" b.preset=%s", s_boot[CH_B]);
     if (s_gr_set)   printf(" gr_meter=%s", s_gr ? "on" : "off");
+    if (s_hp_vol >= 0) printf(" hp.vol=%d", s_hp_vol);
     printf("\nsdcfg: presets=%d%s\n", s_n, s_n ? "" : " (using built-ins)");
     for (int i = 0; i < s_n; i++)
         printf("  %-16s %-5s ir=%s\n", s_sd[i].name, dsp_chain_kind_name(s_sd[i].kind), s_sd[i].ir ? s_sd[i].ir : "(none)");

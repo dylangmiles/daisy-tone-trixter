@@ -35,6 +35,7 @@ const Preset *tt_store_presets(int *n_out);
 #define TT_MAX_PRESETS 32   // ⚠ was 12; presets now cover CH B voice/ref too. In SDRAM.
 const char *tt_store_boot_preset(int ch);   // power-on preset for CH_A / CH_B ("" if unspecified)
 bool        tt_store_gr_meter(bool *was_set);
+int         tt_store_hp_vol(void);      // config.txt hp.vol 0..63, -1 = unset (power-on HP volume)
 
 // /tonetrix/songs.txt -- SONG MODE. A song is a name, a preset (by name) and a backing track (a
 // file in /tonetrix/backing, or "none"). Parsed by tt_store_load(); count 0 when the file is absent.
