@@ -208,9 +208,29 @@ def v_clap(rng):
         out[tail_off + i] += nz[i] * env[i] * 0.45
     return out
 
+def v_shaker(rng):
+    """Shaker -- a short, bright, grainy 'chk', not a swell.
+
+    Replaces v_brush where a shaker is wanted: v_brush's 260 ms sine-swell reads as a
+    soft 'slumpf' under a guitar (2026-12-07). A real shaker is beads hitting the shell:
+    a few ms of attack, ~40 ms of decay, all energy above ~3 kHz, and a grainy texture
+    from many tiny bead clicks rather than smooth hiss.
+    """
+    n = int(0.11 * SR)
+    nz = _noise(n, rng)
+    # bead grain: sparse random impulses riding on a quieter hiss bed
+    for i in range(n):
+        nz[i] *= (1.0 if rng.random() < 0.18 else 0.35)
+    _hp(nz, 3800.0)
+    _hp(nz, 3800.0)
+    _lp(nz, 11000.0)
+    env = _env(n, 0.006, 0.032)
+    return array('f', [nz[i] * env[i] * 0.9 for i in range(n)])
+
 VOICES = {"ping": v_ping, "clap": v_clap, "kick": v_kick, "snare": v_snare, "ghost": v_snare_ghost,
           "rim": v_rim, "hat": v_hat, "hato": v_hat_open,
-          "brush": v_brush, "brushit": v_brush_hit}
+          "brush": v_brush, "brushit": v_brush_hit,
+          "shaker": v_shaker}
 
 # ------------------------------------------------------------------ grooves
 # A pattern is {voice: [(step, velocity), ...]} on a grid of `div` steps per bar.
@@ -559,6 +579,35 @@ STYLES = {
         fill={"snare": [(12, 1.00), (13, 0.70), (14, 0.85), (15, 0.95)],
               "kick":  [(12, 0.85)],
               "hato":  [(14, 0.55)]}),
+    # ---- added 2026-12-07 --------------------------------------------------------------------
+    "wonderful": dict(
+        fn="wonder", bpm=96, bars=4, div=16, swing=0.06,
+        note="Sparse slow-rock ballad: soft kick on 1 (and a lighter 3), cross-stick on 2 and 4, a quiet "
+             "real shaker on the 8ths leaning on the 'and'. No fill. Wonderful Tonight feel.",
+        # Wonderful Tonight (2026-12-07): folksh96 was too busy, and its brush swirl read as a 'slumpf'.
+        # This bed only marks the pulse; the guitar carries the song. Straight-ish 8ths, a whisper of lilt.
+        pattern={
+            "kick":   [(0, 0.85), (8, 0.55)],
+            "rim":    [(4, 0.55), (12, 0.60)],
+            "shaker": [(0, 0.22), (2, 0.32), (4, 0.22), (6, 0.32),
+                       (8, 0.22), (10, 0.32), (12, 0.22), (14, 0.34)],
+        }),
+
+    "boogie": dict(
+        fn="boogie", bpm=112, bars=12, div=12, swing=0.0,
+        note="12-bar shuffle boogie bed for practising the bass-line boogie: kick on all four (light, so the "
+             "bass line owns the low end), snare 2 and 4, shuffled hat. 12 bars = one full form; bar 12 "
+             "carries a small turnaround fill so you hear the form come round.",
+        # 2026-12-07: generic medium boogie shuffle (div=12 puts the shuffle in the grid). Kick kept soft
+        # and on the beat only -- your boogie riff (root-5-6-b7) supplies the moving bass.
+        pattern={
+            "kick":  [(0, 0.70), (3, 0.45), (6, 0.60), (9, 0.45)],
+            "snare": [(3, 0.85), (9, 0.90)],
+            "hat":   [(0, 0.55), (2, 0.38), (3, 0.50), (5, 0.38),
+                      (6, 0.55), (8, 0.38), (9, 0.50), (11, 0.40)],
+        },
+        fill_from=9,
+        fill={"snare": [(9, 0.90), (10, 0.55), (11, 0.75)]}),
 }
 
 # ----------------------------------------------------------------- rendering

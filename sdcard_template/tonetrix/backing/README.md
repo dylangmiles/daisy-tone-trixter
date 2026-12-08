@@ -37,7 +37,9 @@ usually sits, **not measured against any recording**, so expect to want a nudge.
 | `delta81`   |  81 | **Sparse Delta shuffle**: kick 1 & 3, rim 2 & 4, whisper of hat | **"Walking Blues" — Muddy Waters**, **"Sweet Home Chicago"** *(requested)* |
 | `ballad62`  |  62 | **Slow 4/4 ballad, as sparse as it gets**: kick on 1, rim on 3, brushed 2 & 4 barely there | **"Desperado" — Eagles** *(requested)* |
 | `folksh92`  |  92 | Slow brushed **12/8 shuffle** (in four), swirl on the "and" | **"Angel from Montgomery" — Prine / Raitt** *(requested)* |
-| `folksh96`  |  96 | Gentle 12/8 lilt, brushed | **"Wonderful Tonight" — Eric Clapton** *(requested)* |
+| `wonder96`  |  96 | **Sparse ballad**: soft kick 1 (+ lighter 3), cross-stick 2 & 4, quiet real shaker on 8ths, no fill | **"Wonderful Tonight" — Eric Clapton** *(simplified 2026-12-07)* |
+| `folksh96`  |  96 | Gentle 12/8 lilt, brushed (the busier old Wonderful Tonight bed) | spare |
+| `boogie100` / `boogie112` | 100 / 112 | **12-bar shuffle boogie**, loop = one full 12-bar form: light kick on all four, snare 2 & 4, shuffled hat, turnaround fill in bar 12 | boogie bass-line practice *(requested 2026-12-07)* |
 | `ssoul78`   |  78 | **Slow soul pocket**: kick 1 + pickup into 3, cross-stick 2 & 4, light swung hat | **"Ain't No Sunshine" — Bill Withers** *(requested)* |
 | `waltz100`  | 100 | **3/4 waltz** (in three), bass on 1, brushed 2 & 3, light hat | **"Scarborough Fair" — Simon & Garfunkel** *(requested)* |
 | `rise76`    |  76 | **True 6/8**, felt in TWO — bass on 1 & 4, light hat over the six eighths | **"House of the Rising Sun" — The Animals** *(requested)* |
@@ -66,7 +68,7 @@ usually sits, **not measured against any recording**, so expect to want a nudge.
 | `rkbly145`  | 145 | Rockabilly bounce, handclaps doubling the backbeat | **"Crazy Little Thing Called Love" — Queen** *(requested; 156 was too quick)* |
 | `rkbly156`  | 156 | Rockabilly bounce, handclaps doubling the backbeat | brisker take on the above |
 
-All are **4 bars**, seamless, and start exactly on beat 1.
+All are **4 bars** (except `boogie*`: 12 bars, one full form), seamless, and start exactly on beat 1.
 
 ⚠ `blues71` / `blues81` / `blues92` / `blues100` are the **same groove at four tempos** — identical pattern,
 identical swing. Rendered from one style, so a change to the feel applies to all three:

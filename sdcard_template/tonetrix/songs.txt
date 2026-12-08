@@ -147,8 +147,9 @@ backing: folkd92
 # Blind Faith, "Can't Find My Way Home" -- driving acoustic folk-rock: kick on every beat, snare 2 & 4. 92 bpm.
 ---
 name: Wonderfl Tnite
-backing: folksh96
-# Eric Clapton, "Wonderful Tonight" -- gentle 12/8 lilt, brushed. 96 bpm.
+backing: wonder96
+# Eric Clapton, "Wonderful Tonight" -- SPARSE: soft kick 1 (+ lighter 3), cross-stick 2 & 4, quiet real
+# shaker on the 8ths. 96 bpm. (2026-12-07: was folksh96 -- too busy, brush swirl read as a "slumpf".)
 ---
 name: Father and Son
 backing: folkr128
@@ -251,3 +252,12 @@ backing: hooch122
 name: Hoochie 132
 backing: hooch132
 # 132 bpm -- about the record tempo; nudge with --bpm if it feels off against the record.
+---
+# Boogie bass-line practice (2026-12-07) -- 12-bar shuffle boogie; the loop is one whole 12-bar form
+# (bell on every bar's 1, small snare turnaround in bar 12). Kick stays light so YOUR boogie riff
+# (root-5-6-b7, e.g. in A or E) owns the low end. 100 = learning, 112 = medium.
+name: Boogie 100
+backing: boogie100
+---
+name: Boogie 112
+backing: boogie112
