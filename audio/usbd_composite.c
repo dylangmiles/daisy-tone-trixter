@@ -63,7 +63,7 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     // Output Terminal (12): ID2 USB streaming (0x0101), from IT ID1, clock=ID3
     0x0C, 0x24, 0x03, AUDIO_OT_ID, 0x01, 0x01, 0x00, AUDIO_IT_ID, AUDIO_CLOCK_ID, 0x00, 0x00, 0x00,
     // --- REAMP OUT path entities (host -> pedal) ---
-    // Input Terminal (17): ID4 USB streaming (0x0101) INTO the device, clock=ID3, mono
+    // Input Terminal (17): ID4 USB streaming (0x0101) INTO the device, clock=ID3, stereo (L CH A, R CH B)
     0x11, 0x24, 0x02, REAMP_IT_ID, 0x01, 0x01, 0x00, AUDIO_CLOCK_ID, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00,   // bmChannelConfig
     0x00,                     // iChannelNames
@@ -92,7 +92,7 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF4: AudioStreaming alt 1 (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
-    // AS general (16): terminal link = IT id4, PCM, mono
+    // AS general (16): terminal link = IT id4, PCM, stereo
     0x10, 0x24, 0x01, REAMP_IT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00, 0x00,
     // Format type I (6): subslot = AUDIO_SUBFRAME bytes, resolution = AUDIO_BITS

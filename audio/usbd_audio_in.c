@@ -122,7 +122,7 @@ static inline int32_t f2i24(float x)
     return (int32_t)lrintf(x);
 }
 
-void usb_audio_push(const float *master, const float *cha_dry, const float *cha_wet,
+void usb_audio_push(const float *cha_dry, const float *cha_wet,
                     const float *chb_dry, const float *chb_wet, uint32_t n)
 {
     if(!s_streaming) return;
@@ -132,11 +132,10 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
     uint32_t w = wr;
     for(uint32_t i = 0; i < n; i++)
     {
-        s_ring[w++ & RING_MASK] = f2i24(master[i]);    // ch1 MAIN (mono)
-        s_ring[w++ & RING_MASK] = f2i24(cha_dry[i]);   // ch2 CH A DRY
-        s_ring[w++ & RING_MASK] = f2i24(cha_wet[i]);   // ch3 CH A WET
-        s_ring[w++ & RING_MASK] = f2i24(chb_dry[i]);   // ch4 CH B DRY
-        s_ring[w++ & RING_MASK] = f2i24(chb_wet[i]);   // ch5 CH B WET
+        s_ring[w++ & RING_MASK] = f2i24(cha_dry[i]);   // ch1 CH A DRY
+        s_ring[w++ & RING_MASK] = f2i24(cha_wet[i]);   // ch2 CH A WET
+        s_ring[w++ & RING_MASK] = f2i24(chb_dry[i]);   // ch3 CH B DRY
+        s_ring[w++ & RING_MASK] = f2i24(chb_wet[i]);   // ch4 CH B WET
     }
     __DMB();
     s_wr = w;
@@ -307,7 +306,8 @@ uint32_t tt_audio_ring_fill(void)  { return (s_wr - s_rd) / AUDIO_CHANNELS; }
 #define REAMP_RMASK  (REAMP_RING - 1U)
 #define REAMP_TARGET 1024U       // ~21 ms target fill; the consumer eases back toward this as the clock drifts
 #define REAMP_DEAD   256U        // deadband (~5 ms) around target before a single-sample slip corrects drift
-static float             s_ro[REAMP_RING] __attribute__((section(".sdram_bss")));
+static float             s_ro[REAMP_RING] __attribute__((section(".sdram_bss")));    // L = CH A source (frame-indexed)
+static float             s_ro_b[REAMP_RING] __attribute__((section(".sdram_bss")));  // R = CH B source, same index
 static volatile uint32_t s_ro_wr, s_ro_rd;
 static uint8_t           s_ro_rx[REAMP_MAX_PACKET] __attribute__((aligned(4), section(".sdram_bss")));
 static volatile uint8_t  s_ro_alt       = 0;
@@ -417,26 +417,35 @@ void tt_reamp_dataout(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     if(!s_ro_streaming) return;
     const uint32_t bytes = USBD_LL_GetRxDataSize(pdev, epnum);
-    const uint32_t n     = bytes / (REAMP_CHANNELS * AUDIO_SUBFRAME);   // mono samples this packet
+    const uint32_t n     = bytes / (REAMP_CHANNELS * AUDIO_SUBFRAME);   // stereo FRAMES this packet
     uint32_t w = s_ro_wr;
     const uint8_t *p = s_ro_rx;
     for(uint32_t i = 0; i < n; i++)
     {
+        int32_t v[REAMP_CHANNELS];
+        for(uint32_t c = 0; c < REAMP_CHANNELS; c++)
+        {
 #if AUDIO_SUBFRAME == 3
-        int32_t v = (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
-        v >>= 8;                        // sign-extend 24-bit into 32-bit
-        p += 3;
+            int32_t x = (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
+            x >>= 8;                        // sign-extend 24-bit into 32-bit
+            p += 3;
 #else
-        int32_t v = (int32_t)(int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-        v <<= 8;                        // 16 -> 24-bit scale
-        p += 2;
+            int32_t x = (int32_t)(int16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+            x <<= 8;                        // 16 -> 24-bit scale
+            p += 2;
 #endif
+            v[c] = x;
+        }
+        zr_feed(&s_zr_usb, v[0] == 0);      // gap locator watches the guitar (L) channel
         // Only write if there's room — the CONSUMER owns s_ro_rd (it re-centers), so the producer never
-        // writes it (SPSC). On a genuinely full ring, drop the incoming sample; the consumer's re-center
+        // writes it (SPSC). On a genuinely full ring, drop the incoming frame; the consumer's re-center
         // keeps the fill well below full, so this is just a safety and rarely fires.
-        zr_feed(&s_zr_usb, v == 0);
         if((w - s_ro_rd) < REAMP_RING)
-            s_ro[w++ & REAMP_RMASK] = (float)v * (1.0f / 8388608.0f);
+        {
+            s_ro[w & REAMP_RMASK]   = (float)v[0] * (1.0f / 8388608.0f);
+            s_ro_b[w & REAMP_RMASK] = (REAMP_CHANNELS > 1) ? (float)v[REAMP_CHANNELS - 1] * (1.0f / 8388608.0f) : 0.f;
+            w++;
+        }
         else
             s_ro_fulldrop++;
     }
@@ -458,7 +467,7 @@ void tt_reamp_isoincomplete(USBD_HandleTypeDef *pdev)
     }
 }
 
-uint32_t tt_reamp_read(float *out, uint32_t n)
+uint32_t tt_reamp_read(float *out, float *out_b, uint32_t n)
 {
     const uint32_t wr = s_ro_wr;
     uint32_t rd = s_ro_rd;
@@ -479,8 +488,8 @@ uint32_t tt_reamp_read(float *out, uint32_t n)
     const uint32_t avail = wr - rd;
     const uint32_t have  = (n <= avail) ? n : avail;
     if(have < n) { s_ro_padblk++; s_ro_padsmp += n - have; }
-    for(uint32_t i = 0;    i < have; i++) out[i] = s_ro[rd++ & REAMP_RMASK];
-    for(uint32_t i = have; i < n;    i++) out[i] = 0.0f;   // pad on underrun
+    for(uint32_t i = 0;    i < have; i++) { out[i] = s_ro[rd & REAMP_RMASK]; out_b[i] = s_ro_b[rd & REAMP_RMASK]; rd++; }
+    for(uint32_t i = have; i < n;    i++) { out[i] = 0.0f; out_b[i] = 0.0f; }   // pad on underrun
     for(uint32_t i = 0;    i < n;    i++) zr_feed(&s_zr_out, out[i] == 0.0f);
     s_ro_rd = rd;
     return have;

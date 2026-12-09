@@ -781,6 +781,10 @@ static uint32_t         g_lvl_n   = 0;                       // samples accumula
 static volatile float   g_live_level  = 1.f;   // live piezo gain into the chain input
 static volatile float   g_reamp_level = 0.f;   // USB reamp inject gain (0 = off, normal play)
 static float            g_reamp_buf[kWorkMax]; // per-block reamp samples pulled from the OUT ring (DTCM)
+// ⚠ STEREO REAMP (2026-12-09): the OUT stream's R channel = the recorded CH B (mic), injected into CH B's chain
+// input exactly like L into CH A's: chain_in_b = in[1]*live_level + reamp_b*reamp_level. So a take's voice is
+// re-processed live by CH B's CURRENT preset (tune voice presets from one take, hear it on the pedal outputs).
+static float            g_reamp_buf_b[kWorkMax] __attribute__((section(".sdram_bss")));
 static float            g_usb_dry[kWorkMax] __attribute__((section(".sdram_bss"))); // USB ch3 DRY = chain input
 static float            g_chb[kWorkMax] __attribute__((section(".sdram_bss"))); // CH B DRY, raw in[1]: USB ch4 + the b meter. SDRAM like the other USB-capture buffers (keeps DTCM headroom for the stack)
 static float            g_wb[kWorkMax];         // CH B WORK buffer: in -> [IR] -> chain -> out = CH B WET (USB ch5, summed into MAIN at unity)
@@ -852,7 +856,7 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // to full (seen: fill=4096). Draining every block keeps it bounded/primed; the samples are only mixed
     // into the chain input when reamp_on.
     if(tt_reamp_streaming())
-        tt_reamp_read(g_reamp_buf, (uint32_t)size);
+        tt_reamp_read(g_reamp_buf, g_reamp_buf_b, (uint32_t)size);
 
     // Meter the INPUT before any processing -- this is the front end's level, not the chain's.
     float ch2pk = 0.f;                          // CH B (AIN2 = in[1]) peak this block, for bring-up
@@ -866,8 +870,10 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
             g_clips++;
             g_clip_recent = true;
         }
-        g_chb[i] = in[1][i];                    // CH B DRY, raw (USB ch4 + meter) -- like CH A's dry
-        float a2 = fabsf(g_chb[i]);             // CH B peak -- cheap, always on
+        float a2 = fabsf(in[1][i]);             // CH B peak -- cheap, always on (the LIVE input, like CH A's)
+        // CH B DRY = CH B's chain input, post reamp-mix (like CH A's g_work / USB DRY): live mic * live_level +
+        // USB reamp R * reamp_level while reamping, else the raw in[1]. USB ch3 + the CH B chain read this.
+        g_chb[i] = reamp_on ? (in[1][i] * live_g + g_reamp_buf_b[i] * reamp_g) : in[1][i];
         if(a2 > ch2pk)
             ch2pk = a2;
         if(a2 >= 0.99f)
@@ -994,11 +1000,12 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // No-op unless a take is running.
     recorder_push(g_work, size);
 
-    // ⚠ USB capture (5-ch): ch1 MAIN (g_work, final mix) · ch2 CH A DRY (g_usb_dry) · ch3 CH A WET
-    // (g_usb_wet, snapshot above) · ch4 CH B DRY (g_chb = raw in[1]) · ch5 CH B WET (g_wb, its chain
-    // output incl. out.level; a `ref` = dry x in.level; `off` = silence). No-op unless the host is recording. Never blocks.
+    // ⚠ USB capture (4-ch, MAIN dropped 2026-12-09): ch1 CH A DRY (g_usb_dry) · ch2 CH A WET (g_usb_wet,
+    // snapshot above) · ch3 CH B DRY (g_chb = CH B chain input, post reamp-mix) · ch4 CH B WET (g_wb, its chain
+    // output incl. out.level; a `ref` = dry x in.level; `off` = silence). The studio rebuilds MAIN = ch2 + ch4
+    // (no backing/looper). No-op unless the host is recording. Never blocks.
     if(usb_rec)
-        usb_audio_push(g_work, g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
+        usb_audio_push(g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
 
     // ⚠ Charged against the block PERIOD, not against wall time: what matters is the fraction of
     // each 1.33 ms slot this callback consumes, because that is what runs out.

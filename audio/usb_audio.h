@@ -43,10 +43,11 @@ bool     usb_audio_start(void);
 bool     usb_audio_configured(void);   // host enumerated + set a configuration
 bool     usb_audio_streaming(void);    // host selected alt-1 on the streaming interface (recording)
 
-// Called ONCE PER BLOCK from the audio callback with the five mono signals of the block (the 5-ch map).
+// Called ONCE PER BLOCK from the audio callback with the four mono signals of the block (the 4-ch map:
+// CH A dry/wet, CH B dry/wet -- MAIN dropped 2026-12-09, see tt_audio_stream.h).
 // All are float in [-1, 1]; n = block size (samples). No-op until the host is streaming.
 // Lock-free SPSC: this is the only writer; the OTG IN interrupt is the only reader. Never blocks.
-void     usb_audio_push(const float* master, const float* cha_dry, const float* cha_wet,
+void     usb_audio_push(const float* cha_dry, const float* cha_wet,
                         const float* chb_dry, const float* chb_wet, uint32_t n);
 
 uint32_t usb_audio_frames(void);       // iso IN frames transmitted (panel / diag)
@@ -64,7 +65,7 @@ void     usb_audio_stat(char* out, int cap);
 // App side of the OUT stream (defined in usbd_audio_in.c). The audio callback loops received audio to
 // the jack to prove the OUT endpoint drains; later this feeds the chain input (bit-exact reamp).
 uint8_t  tt_reamp_streaming(void);               // host streaming INTO the pedal (IF4 iso-OUT alt-1)
-uint32_t tt_reamp_read(float* out, uint32_t n);  // drain n mono samples to out[] (pads silence); returns got
+uint32_t tt_reamp_read(float* out_a, float* out_b, uint32_t n);  // drain n stereo frames (pads silence); returns got
 uint32_t tt_reamp_packets(void);                 // OUT packets received (bench telemetry)
 uint32_t tt_reamp_ring_fill(void);               // OUT ring fill (samples)
 void     tt_reamp_recenter(void);                // prime ring to target on play-start

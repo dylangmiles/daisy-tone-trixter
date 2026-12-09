@@ -18,7 +18,11 @@ extern "C" {
 // The ring stores 24-bit precision regardless; only the wire packing + descriptor change with this.
 #define AUDIO_BITS          24U
 #define AUDIO_SUBFRAME      (AUDIO_BITS / 8U)         // bytes/sample on the wire: 2 or 3
-#define AUDIO_CHANNELS      5U                        // ch1 Main(mono) · ch2/3 CH A dry/wet · ch4/5 CH B dry/wet
+#define AUDIO_CHANNELS      4U                        // ch1/2 CH A dry/wet · ch3/4 CH B dry/wet (MAIN dropped 2026-12-09)
+// ⚠ MAIN DROPPED FROM THE USB CAPTURE (2026-12-09, builder): the FS core's 320-word FIFO was full (5ch 24-bit IN
+// = 188 words) and the stereo reamp OUT (guitar L + mic R, 300 B) needs ~+38 words of RxFIFO. 4ch IN = 600 B =
+// 150 words frees exactly that. The studio rebuilds MAIN as CH A WET + CH B WET (no backing / looper in it --
+// the pedal's own SD recorder still captures the real MAIN). Bus per 1 ms frame unchanged: 600 + 300 B.
 #define AUDIO_FREQ          48000U
 #define AUDIO_NOM_SAMPLES   48U                       // samples/frame nominal (async nudges ±1)
 #define AUDIO_MAX_SAMPLES   50U
@@ -47,8 +51,8 @@ extern "C" {
 #define AUDIO_AS_OUT_INTERFACE 4U      // 2nd AudioStreaming interface (the OUT stream)
 #define REAMP_IT_ID           0x04U    // Input Terminal: USB streaming (OUT audio enters here)
 #define REAMP_OT_ID           0x05U    // Output Terminal: to the pedal (jack / chain input)
-#define REAMP_CHANNELS        1U       // mono DRY reamp source
-#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * AUDIO_SUBFRAME)  // 50*1*3 = 150
+#define REAMP_CHANNELS        2U       // STEREO reamp (2026-12-09): L = CH A source (guitar DRY), R = CH B (mic)
+#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * AUDIO_SUBFRAME)  // 50*2*3 = 300
 
 // ---- ops the composite class calls ----------------------------------------------------------------
 void    tt_audio_init(void);                                    // reset static state (composite Init)
@@ -76,7 +80,7 @@ void     tt_reamp_deinit(USBD_HandleTypeDef* pdev);             // close OUT EP 
 uint8_t  tt_reamp_setup(USBD_HandleTypeDef* pdev, USBD_SetupReqTypedef* req);   // IF4 requests
 void     tt_reamp_dataout(USBD_HandleTypeDef* pdev, uint8_t epnum);             // iso-OUT packet in
 void     tt_reamp_isoincomplete(USBD_HandleTypeDef* pdev);      // missed OUT token -> re-arm
-uint32_t tt_reamp_read(float* out, uint32_t n);                 // app: drain n mono samples (loopback)
+uint32_t tt_reamp_read(float* out_a, float* out_b, uint32_t n);  // app: drain n frames (L -> CH A, R -> CH B)
 uint8_t  tt_reamp_streaming(void);
 uint32_t tt_reamp_packets(void);                                // telemetry: OUT packets received
 uint32_t tt_reamp_ring_fill(void);                              // OUT ring fill (samples)
