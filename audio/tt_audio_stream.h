@@ -81,7 +81,7 @@ uint8_t  tt_reamp_streaming(void);
 uint32_t tt_reamp_packets(void);                                // telemetry: OUT packets received
 uint32_t tt_reamp_ring_fill(void);                              // OUT ring fill (samples)
 void     tt_reamp_recenter(void);                               // prime ring to target on play-start
-void     tt_reamp_counters(uint32_t c[10]);       // diag: padblk padsmp slips jumps fulldrop incomp pmin pmax fmin fmax (ranges reset)
+void     tt_reamp_counters(uint32_t c[14]);       // diag: padblk padsmp slips jumps fulldrop incomp pmin pmax fmin fmax (ranges reset)
 
 #ifdef __cplusplus
 }

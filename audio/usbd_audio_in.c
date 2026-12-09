@@ -325,6 +325,17 @@ static volatile uint32_t s_ro_fulldrop = 0;     // producer samples dropped on a
 static volatile uint32_t s_ro_incomp   = 0;     // iso-OUT incomplete events (missed OUT token -> flush + re-arm)
 static volatile uint32_t s_ro_pmin = 0xFFFFFFFFu, s_ro_pmax = 0;   // packet size range (samples) since last read
 static volatile uint32_t s_ro_fmin = 0xFFFFFFFFu, s_ro_fmax = 0;   // ring fill range at the consumer since last read
+// Gap locator (2026-12-09 "underwater" hunt): runs of EXACT digital silence, 24 samples .. 1 s, bounded by sound
+// (so idle silence never counts; the clip itself has none). Counted where the USB packets ARRIVE and where the
+// audio engine READS — gaps in "usb" = the host sent zeros; gaps only in "out" = made inside the pedal.
+typedef struct { uint32_t run, cnt, smp; } ZeroRuns;
+static ZeroRuns s_zr_usb, s_zr_out;
+static inline void zr_feed(ZeroRuns *z, int is_zero)
+{
+    if(is_zero) { z->run++; return; }
+    if(z->run >= 24u && z->run <= 48000u) { z->cnt++; z->smp += z->run; }
+    z->run = 0;
+}
 
 void tt_reamp_init(void)
 {
@@ -423,6 +434,7 @@ void tt_reamp_dataout(USBD_HandleTypeDef *pdev, uint8_t epnum)
         // Only write if there's room — the CONSUMER owns s_ro_rd (it re-centers), so the producer never
         // writes it (SPSC). On a genuinely full ring, drop the incoming sample; the consumer's re-center
         // keeps the fill well below full, so this is just a safety and rarely fires.
+        zr_feed(&s_zr_usb, v == 0);
         if((w - s_ro_rd) < REAMP_RING)
             s_ro[w++ & REAMP_RMASK] = (float)v * (1.0f / 8388608.0f);
         else
@@ -469,6 +481,7 @@ uint32_t tt_reamp_read(float *out, uint32_t n)
     if(have < n) { s_ro_padblk++; s_ro_padsmp += n - have; }
     for(uint32_t i = 0;    i < have; i++) out[i] = s_ro[rd++ & REAMP_RMASK];
     for(uint32_t i = have; i < n;    i++) out[i] = 0.0f;   // pad on underrun
+    for(uint32_t i = 0;    i < n;    i++) zr_feed(&s_zr_out, out[i] == 0.0f);
     s_ro_rd = rd;
     return have;
 }
@@ -478,8 +491,9 @@ uint32_t tt_reamp_packets(void)   { return s_ro_packets; }
 uint32_t tt_reamp_ring_fill(void) { return s_ro_wr - s_ro_rd; }
 
 // Diagnostic snapshot for `reamp` (see the counter block above). Ranges reset on each call.
-void tt_reamp_counters(uint32_t c[10])
+void tt_reamp_counters(uint32_t c[14])
 {
+    c[10] = s_zr_usb.cnt; c[11] = s_zr_usb.smp; c[12] = s_zr_out.cnt; c[13] = s_zr_out.smp;
     c[0] = s_ro_padblk;  c[1] = s_ro_padsmp; c[2] = s_ro_slips; c[3] = s_ro_jumps;
     c[4] = s_ro_fulldrop; c[5] = s_ro_incomp;
     c[6] = (s_ro_pmin == 0xFFFFFFFFu) ? 0 : s_ro_pmin; c[7] = s_ro_pmax;
