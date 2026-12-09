@@ -432,26 +432,31 @@ reverb: [0.55, 0.45, 0.25]
 out.on: on
 out.level: 1.0
 ---
-# nt1a-vox -- the Rode NT1-A (CONDENSER, needs 48V -- arm it) as a vocal mic. Very sensitive and already
-# bright: unity mic gain, a little box cut, tame the top rather than add presence.
+# nt1a-vox -- the Rode NT1-A (CONDENSER, needs 48V -- arm it: focus B, click-click) as a vocal mic.
+# ✅ 2026-12-09: TUNED at ~40 cm (the working distance: closer CLIPS the fixed +34 dB INA163 preamp -- 12k clipped
+# samples at ~20-30 cm; 0 at 40 cm. Rev C pad item). Three studio takes, checked against the raw mic, by ear
+# "sounds great". At 40 cm the NT1-A is NOT bright here: +10..13 dB boxy bump ~630 Hz and +4..7 at 1.6k re 1 kHz,
+# top -10 @ 5k / -17 @ 10k. The first guess (350 Hz cut, 10k shelf CUT) left the honk and darkened it further.
+# Now: honk cut 630 (~-5..6 dB re the spectrum), 4k shelf +3 (5-12k ~+3 dB, esses softer than raw), HP 80 already
+# removes ~97% of plosive frames. Quiet room noise is high (~-40 dBFS between phrases) -- a sensitive condenser.
 name: nt1a-vox
 kind: voice
-phantom: on             # condenser -- WANTED, arm it in the menu
+phantom: on             # condenser -- WANTED, arm it (never auto-on)
 in.level: 0.6
-byp.level: 0.6
+byp.level: 0.95         # measured match ~0.8 at out 1.8, +1.3 dB by ear (comp+reverb density, as on the Shure)
 eq.on: on
-eq.hp: 80
+eq.hp: 80               # catches ~97% of plosive frames at 40 cm
 eq.lo: [150, 0.0]
-eq.mid: [350, -2.0, 1.0]   # boxiness when close
-eq.hi: [10000, -1.5]       # the NT1-A's bright top
+eq.mid: [630, -4.0, 1.4]   # the boxy/honky bump at 40 cm
+eq.hi: [4000, 3.0]         # presence + air (the top is dark at this distance)
 comp.on: on
-comp: [-20, 3.0, 5, 150, 3]
+comp: [-28, 3.0, 5, 150, 3]   # 40 cm: GR 0 talking, ~5 dB sung peaks (p95)
 chorus.on: on
 chorus: [0.8, 2.5, 12, 0.15]
 reverb.on: on
 reverb: [0.55, 0.45, 0.25]
 out.on: on
-out.level: 1.0
+out.level: 1.8          # engaged ≈ the Shure preset's loudness (was ~5 dB quieter); out peaks ~-5 dBFS
 ---
 # nt1a-ref -- the NT1-A as the REFERENCE for IR training (pickup -> mic spectral ratio). No DSP and kept
 # OUT of the main mix -- capture USB ch4 (CH B dry, raw) or ch5 (x in.level) with the studio.
