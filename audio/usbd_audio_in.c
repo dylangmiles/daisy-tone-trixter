@@ -314,6 +314,17 @@ static volatile uint8_t  s_ro_alt       = 0;
 static volatile uint8_t  s_ro_streaming = 0;
 static volatile uint32_t s_ro_packets   = 0;
 static volatile uint8_t  s_ro_recenter  = 0;   // consumer primes the ring to target on its next read when set
+// ⚠ DIAGNOSTIC COUNTERS (2026-12-09) for the open "reamp goes scratchy after ~10 min idle, only a replug clears
+// it" bug: tell a STARVED ring (pads rising) from a sick ENDPOINT (incomplete rising / packets stalling / odd
+// packet sizes). Cumulative since boot except the min/max ranges, which reset on each `reamp` read.
+static volatile uint32_t s_ro_padblk   = 0;     // consumer blocks that ran short -> zero-padded
+static volatile uint32_t s_ro_padsmp   = 0;     // samples padded with zeros
+static volatile uint32_t s_ro_slips    = 0;     // drift drop-one corrections (too full)
+static volatile uint32_t s_ro_jumps    = 0;     // catastrophic re-centers (one big step)
+static volatile uint32_t s_ro_fulldrop = 0;     // producer samples dropped on a full ring
+static volatile uint32_t s_ro_incomp   = 0;     // iso-OUT incomplete events (missed OUT token -> flush + re-arm)
+static volatile uint32_t s_ro_pmin = 0xFFFFFFFFu, s_ro_pmax = 0;   // packet size range (samples) since last read
+static volatile uint32_t s_ro_fmin = 0xFFFFFFFFu, s_ro_fmax = 0;   // ring fill range at the consumer since last read
 
 void tt_reamp_init(void)
 {
@@ -414,7 +425,11 @@ void tt_reamp_dataout(USBD_HandleTypeDef *pdev, uint8_t epnum)
         // keeps the fill well below full, so this is just a safety and rarely fires.
         if((w - s_ro_rd) < REAMP_RING)
             s_ro[w++ & REAMP_RMASK] = (float)v * (1.0f / 8388608.0f);
+        else
+            s_ro_fulldrop++;
     }
+    if(n < s_ro_pmin) s_ro_pmin = n;
+    if(n > s_ro_pmax) s_ro_pmax = n;
     __DMB();
     s_ro_wr = w;
     s_ro_packets++;
@@ -425,6 +440,7 @@ void tt_reamp_isoincomplete(USBD_HandleTypeDef *pdev)
 {
     if(s_ro_streaming)
     {
+        s_ro_incomp++;
         USBD_LL_FlushEP(pdev, REAMP_OUT_EP);
         USBD_LL_PrepareReceive(pdev, REAMP_OUT_EP, s_ro_rx, REAMP_MAX_PACKET);
     }
@@ -444,10 +460,13 @@ uint32_t tt_reamp_read(float *out, uint32_t n)
     // between jumps). The empty side is covered by the pad below + the prime-on-start above (re-primed each
     // play). A hard re-center only guards a catastrophic gap. Consumer owns s_ro_rd, so this stays SPSC.
     const uint32_t fill = wr - rd;
-    if(fill > REAMP_RING - 2U * REAMP_TARGET) rd = wr - REAMP_TARGET; // catastrophic: one big step beats garbage
-    else if(fill > REAMP_TARGET + REAMP_DEAD) rd++;                   // a bit too full: drop one sample
+    if(fill < s_ro_fmin) s_ro_fmin = fill;
+    if(fill > s_ro_fmax) s_ro_fmax = fill;
+    if(fill > REAMP_RING - 2U * REAMP_TARGET) { rd = wr - REAMP_TARGET; s_ro_jumps++; } // catastrophic: one big step beats garbage
+    else if(fill > REAMP_TARGET + REAMP_DEAD) { rd++; s_ro_slips++; }                  // a bit too full: drop one sample
     const uint32_t avail = wr - rd;
     const uint32_t have  = (n <= avail) ? n : avail;
+    if(have < n) { s_ro_padblk++; s_ro_padsmp += n - have; }
     for(uint32_t i = 0;    i < have; i++) out[i] = s_ro[rd++ & REAMP_RMASK];
     for(uint32_t i = have; i < n;    i++) out[i] = 0.0f;   // pad on underrun
     s_ro_rd = rd;
@@ -457,3 +476,13 @@ uint32_t tt_reamp_read(float *out, uint32_t n)
 uint8_t  tt_reamp_streaming(void) { return s_ro_streaming; }
 uint32_t tt_reamp_packets(void)   { return s_ro_packets; }
 uint32_t tt_reamp_ring_fill(void) { return s_ro_wr - s_ro_rd; }
+
+// Diagnostic snapshot for `reamp` (see the counter block above). Ranges reset on each call.
+void tt_reamp_counters(uint32_t c[10])
+{
+    c[0] = s_ro_padblk;  c[1] = s_ro_padsmp; c[2] = s_ro_slips; c[3] = s_ro_jumps;
+    c[4] = s_ro_fulldrop; c[5] = s_ro_incomp;
+    c[6] = (s_ro_pmin == 0xFFFFFFFFu) ? 0 : s_ro_pmin; c[7] = s_ro_pmax;
+    c[8] = (s_ro_fmin == 0xFFFFFFFFu) ? 0 : s_ro_fmin; c[9] = s_ro_fmax;
+    s_ro_pmin = 0xFFFFFFFFu; s_ro_pmax = 0; s_ro_fmin = 0xFFFFFFFFu; s_ro_fmax = 0;
+}
