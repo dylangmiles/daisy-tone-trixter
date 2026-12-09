@@ -11,6 +11,7 @@
 
 void menu_init(void);
 void menu_open(void);      // enter the MAIN menu at the top row ("< back"), e.g. from the home screen
+void menu_open_phantom(void);   // open MAIN on the 48V row; the next click arms 48 V (quick path, see menu.cpp)
 // Apply an encoder event: turn = detents (negative = CCW, positive = CW), click =
 // button press. Returns true if the display changed (caller: menu_render + oled_flush).
 bool menu_event(int turn, bool click);

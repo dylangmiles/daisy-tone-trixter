@@ -20,7 +20,12 @@ static int s_sel   = 0;   // main rows: 0 back,1 Preset,2 IR,3 BK,4 BK level,5 L
 static int s_stage = 0;   // entered stage (PARAMS / EDIT levels)
 static int s_item  = 0;   // selected item in PARAMS: 0 = "< back", 1 = enable, 2+ = param[item-2]
 static int s_pick  = 0;   // selected entry in the PRESET / IR picker
-static bool s_go_home = false;  // set when "< back" clicked at MAIN; consumed by menu_take_home()
+static bool s_go_home = false;
+// ⚠ QUICK 48V (2026-12-09): set by menu_open_phantom() -- the menu was opened from HOME while CH B's preset wants
+// 48 V and it is off, with the cursor ON the 48V row, so the NEXT click arms it at once (no NO/YES screen) and
+// goes home. The intent is already explicit (the preset asked, the user clicked); any turn cancels the shortcut
+// and the row reverts to its normal confirm-on-NO behaviour.
+static bool s_quick48 = false;  // set when "< back" clicked at MAIN; consumed by menu_take_home()
 
 #define N_SPECIAL 14      // rows before stages: back,Preset,IR,BK,BK level,LP level,BYP level,IR dry,Meters,I2C,HP vol,Record,Takes,48V
 #define VIS_ROWS  7       // visible list rows below the title (8 text rows total, row 0 = title)
@@ -29,7 +34,8 @@ void menu_init(void) { s_mode = M_STAGES; s_sel = 0; s_stage = 0; s_item = 0; s_
 
 // Open MAIN at the top ("< back") — so a click on the home screen enters the menu, and the
 // next click (on the now-selected "< back") returns to home.
-void menu_open(void) { s_mode = M_STAGES; s_sel = 0; }
+void menu_open(void) { s_mode = M_STAGES; s_sel = 0; s_quick48 = false; }
+void menu_open_phantom(void) { s_mode = M_STAGES; s_sel = 13; s_quick48 = true; }   // 13 = the 48V row
 
 bool menu_take_home(void) { bool h = s_go_home; s_go_home = false; return h; }
 
@@ -52,6 +58,8 @@ static int params_count(Stage *st) { return 2 + st->n_params; }
 
 bool menu_event(int turn, bool click) {
     int nstage = dsp_chain_stage_count(app_focus());
+    const bool quick48 = s_quick48;
+    s_quick48 = false;          // one shot: only the very next event (a click, not a turn) may use it
 
     if (s_mode == M_STAGES) {
         int n_top = N_SPECIAL + nstage;
@@ -79,8 +87,10 @@ bool menu_event(int turn, bool click) {
                 if (s_pick == 0 && takes_count() > 0) s_pick = 1;
             }
             else if (s_sel == 13){                                    // 48 V phantom
-                // ⚠ OFF is immediate (always safe). ON goes through a confirm screen that opens on NO.
+                // ⚠ OFF is immediate (always safe). ON goes through a confirm screen that opens on NO --
+                // except the QUICK 48V path (see s_quick48): click-click from home arms it and goes home.
                 if (app_phantom_on()) app_phantom_set(false);
+                else if (quick48 && !turn) { app_phantom_set(true); s_go_home = true; }
                 else { s_mode = M_PHANTOM; s_pick = 0; }
             }
             else                 { s_mode = M_PARAMS; s_stage = s_sel - N_SPECIAL; s_item = 0; }

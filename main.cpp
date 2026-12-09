@@ -1760,7 +1760,7 @@ static void OledHome(void)
         const char* ir = (g_preset_count > 0 && shown >= 0) ? dsp_chain_preset_ir(shown) : "";
         if(fk != KIND_INST)
             snprintf(buf, sizeof(buf), "%s%s", dsp_chain_kind_name(fk),
-                     g_phantom_on ? "  48V ON" : (g_phantom_want && g_focus == CH_B) ? "  48V? menu" : "");
+                     g_phantom_on ? "  48V ON" : (g_phantom_want && g_focus == CH_B) ? "  48V? click" : "");
         else if(ir && *ir)
         {
             const char* base = strrchr(ir, '/');
@@ -3833,6 +3833,29 @@ static void UsbDriveMode(void)
     System::Delay(10);
     oled_res.Write(true);
     System::Delay(50);
+    // ⚠ I2C BUS RECOVERY (2026-12-09). A reset (console `dfu`, a flash, a watchdog) that lands mid-byte of an OLED
+    // DMA flush leaves the cable-mounted SH1106 -- NOT reset with the MCU -- holding SDA low, waiting for clocks.
+    // The bus stays jammed, the probe then fails ("[2] i2c 0x3C absent") and the pedal runs with a dark/frozen
+    // display until a power-cycle. Standard cure: clock SCL up to 9 times (open-drain, ~100 kHz) until the slave
+    // lets SDA go, then make a STOP (SDA low -> high while SCL high). Harmless on an idle bus.
+    {
+        GPIO scl, sda;
+        scl.Init(tt::P(tt::kOledScl), GPIO::Mode::OPEN_DRAIN, GPIO::Pull::PULLUP);
+        sda.Init(tt::P(tt::kOledSda), GPIO::Mode::OPEN_DRAIN, GPIO::Pull::PULLUP);
+        sda.Write(true);
+        scl.Write(true);
+        System::DelayUs(10);
+        for(int i = 0; i < 9 && !sda.Read(); i++)
+        {
+            scl.Write(false); System::DelayUs(5);
+            scl.Write(true);  System::DelayUs(5);
+        }
+        sda.Write(false); System::DelayUs(5);   // STOP: SDA rises while SCL is high
+        scl.Write(true);  System::DelayUs(5);
+        sda.Write(true);  System::DelayUs(10);
+        scl.DeInit();
+        sda.DeInit();
+    }
     g_i2c_cfg.periph         = I2CHandle::Config::Peripheral::I2C_1;
     g_i2c_cfg.speed          = I2CHandle::Config::Speed::I2C_400KHZ;
     g_i2c_cfg.mode           = I2CHandle::Config::Mode::I2C_MASTER;
@@ -4960,7 +4983,13 @@ int main(void)
                 }
                 else if(!g_in_menu)
                 {
-                    menu_open();                 // short click from HOME opens the menu
+                    // ⚠ QUICK 48V (2026-12-09): CH B focused + its preset wants 48 V + it's off (OLED "48V? menu")
+                    // -> open ON the 48V row; the next click arms it and goes home. A fast second click (< kDblClickMs)
+                    // is still the focus double-click (handled below, before the menu sees it).
+                    if(g_focus == CH_B && g_phantom_want && !g_phantom_on)
+                        menu_open_phantom();
+                    else
+                        menu_open();             // short click from HOME opens the menu
                     g_oled_dirty     = true;
                     g_in_menu        = true;
                     g_menu_opened_at = t;
