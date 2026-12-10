@@ -89,7 +89,9 @@ bool menu_event(int turn, bool click) {
             else if (s_sel == 13){                                    // 48 V phantom
                 // ⚠ OFF is immediate (always safe). ON goes through a confirm screen that opens on NO --
                 // except the QUICK 48V path (see s_quick48): click-click from home arms it and goes home.
+                // ON is only offered when CH B's preset wants it (the setter refuses otherwise anyway).
                 if (app_phantom_on()) app_phantom_set(false);
+                else if (!app_phantom_wanted()) { /* preset has no `phantom: on`: row stays "off", nothing to arm */ }
                 else if (quick48 && !turn) { app_phantom_set(true); s_go_home = true; }
                 else { s_mode = M_PHANTOM; s_pick = 0; }
             }
