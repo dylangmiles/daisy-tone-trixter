@@ -379,6 +379,8 @@ static volatile uint8_t  s_ro_recenter  = 0;   // consumer primes the ring to ta
 static volatile uint32_t s_ro_padblk   = 0;     // consumer blocks that ran short -> zero-padded
 static volatile uint32_t s_ro_padsmp   = 0;     // samples padded with zeros
 static volatile uint32_t s_ro_slips    = 0;     // drift drop-one corrections (too full)
+static volatile uint32_t s_ro_dups     = 0;     // drift repeat-one corrections (too empty), 2026-12-10
+static uint8_t           s_ro_refill   = 0;     // after an underrun: hold silence until the ring is half-target
 static volatile uint32_t s_ro_jumps    = 0;     // catastrophic re-centers (one big step)
 static volatile uint32_t s_ro_fulldrop = 0;     // producer samples dropped on a full ring
 static volatile uint32_t s_ro_incomp   = 0;     // iso-OUT incomplete events (missed OUT token -> flush + re-arm)
@@ -544,11 +546,37 @@ uint32_t tt_reamp_read(float *out, float *out_b, uint32_t n)
     if(fill > s_ro_fmax) s_ro_fmax = fill;
     if(fill > REAMP_RING - 2U * REAMP_TARGET) { rd = wr - REAMP_TARGET; s_ro_jumps++; } // catastrophic: one big step beats garbage
     else if(fill > REAMP_TARGET + REAMP_DEAD) { rd++; s_ro_slips++; }                  // a bit too full: drop one sample
+    // ⚠ SYMMETRIC DRIFT CORRECTION (2026-12-10). Only "too full" was corrected, so after any interruption (a studio
+    // reopen, a host hiccup) the ring sat near EMPTY indefinitely — refilled only by the slow clock drift — and
+    // every small host wobble then underran = the "drop / deja-vu" moments (bench: fill stuck at 112..208 of 1024).
+    // Now "too empty" REPEATS one sample per block (the mirror of the slip, equally inaudible): ~750 smp/s back
+    // toward target. And after a real underrun, hold silence until the ring is half-target, so a dry spell is ONE
+    // clean gap instead of a run of stutters at the edge.
+    uint32_t dup = 0;
+    if(s_ro_refill)
+    {
+        if(fill >= REAMP_TARGET / 2U) s_ro_refill = 0;
+        else
+        {
+            for(uint32_t i = 0; i < n; i++) { out[i] = 0.0f; out_b[i] = 0.0f; zr_feed(&s_zr_out, 1); }
+            s_ro_padblk++; s_ro_padsmp += n;
+            s_ro_rd = rd;
+            return 0;
+        }
+    }
+    else if(fill + REAMP_DEAD < REAMP_TARGET && fill > 0U) { dup = 1; s_ro_dups++; }   // a bit too empty: repeat one
+    const uint32_t need  = n - dup;                       // ring samples this block (one fewer when repeating)
     const uint32_t avail = wr - rd;
-    const uint32_t have  = (n <= avail) ? n : avail;
-    if(have < n) { s_ro_padblk++; s_ro_padsmp += n - have; }
-    for(uint32_t i = 0;    i < have; i++) { out[i] = s_ro[rd & REAMP_RMASK]; out_b[i] = s_ro_b[rd & REAMP_RMASK]; rd++; }
-    for(uint32_t i = have; i < n;    i++) { out[i] = 0.0f; out_b[i] = 0.0f; }   // pad on underrun
+    const uint32_t have  = (need <= avail) ? need : avail;
+    if(have < need) { s_ro_padblk++; s_ro_padsmp += need - have; s_ro_refill = 1; }
+    uint32_t o = 0;
+    for(uint32_t i = 0; i < have; i++)
+    {
+        out[o] = s_ro[rd & REAMP_RMASK]; out_b[o] = s_ro_b[rd & REAMP_RMASK]; o++;
+        if(dup && i == have / 2U) { out[o] = out[o - 1]; out_b[o] = out_b[o - 1]; o++; }   // repeat mid-block
+        rd++;
+    }
+    for(; o < n; o++) { out[o] = 0.0f; out_b[o] = 0.0f; }   // pad on underrun
     for(uint32_t i = 0;    i < n;    i++) zr_feed(&s_zr_out, out[i] == 0.0f);
     s_ro_rd = rd;
     return have;
@@ -559,11 +587,12 @@ uint32_t tt_reamp_packets(void)   { return s_ro_packets; }
 uint32_t tt_reamp_ring_fill(void) { return s_ro_wr - s_ro_rd; }
 
 // Diagnostic snapshot for `reamp` (see the counter block above). Ranges reset on each call.
-void tt_reamp_counters(uint32_t c[14])
+void tt_reamp_counters(uint32_t c[15])
 {
     c[10] = s_zr_usb.cnt; c[11] = s_zr_usb.smp; c[12] = s_zr_out.cnt; c[13] = s_zr_out.smp;
     c[0] = s_ro_padblk;  c[1] = s_ro_padsmp; c[2] = s_ro_slips; c[3] = s_ro_jumps;
     c[4] = s_ro_fulldrop; c[5] = s_ro_incomp;
+    c[14] = s_ro_dups;
     c[6] = (s_ro_pmin == 0xFFFFFFFFu) ? 0 : s_ro_pmin; c[7] = s_ro_pmax;
     c[8] = (s_ro_fmin == 0xFFFFFFFFu) ? 0 : s_ro_fmin; c[9] = s_ro_fmax;
     s_ro_pmin = 0xFFFFFFFFu; s_ro_pmax = 0; s_ro_fmin = 0xFFFFFFFFu; s_ro_fmax = 0;

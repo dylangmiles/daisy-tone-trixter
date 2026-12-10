@@ -3289,12 +3289,12 @@ static void HandleCommand(const char* line)
                      (double)g_live_level, (double)g_reamp_level);
         // ⚠ Diagnostics for the after-idle scratch (2026-12-09): pads rising = ring STARVED (fixable in the
         // ring); incomp rising / packets stalled / pkt sizes odd = the OUT ENDPOINT. Ranges since last `reamp`.
-        uint32_t c[14];
+        uint32_t c[15];
         tt_reamp_counters(c);
-        TtPrintLine("reamp pads=%lu blk/%lu smp slips=%lu jumps=%lu fulldrop=%lu incomp=%lu pkt=%lu..%lu fill=%lu..%lu",
-                     (unsigned long)c[0], (unsigned long)c[1], (unsigned long)c[2], (unsigned long)c[3],
-                     (unsigned long)c[4], (unsigned long)c[5], (unsigned long)c[6], (unsigned long)c[7],
-                     (unsigned long)c[8], (unsigned long)c[9]);
+        TtPrintLine("reamp pads=%lu blk/%lu smp slips=%lu dups=%lu jumps=%lu fulldrop=%lu incomp=%lu pkt=%lu..%lu fill=%lu..%lu",
+                     (unsigned long)c[0], (unsigned long)c[1], (unsigned long)c[2], (unsigned long)c[14],
+                     (unsigned long)c[3], (unsigned long)c[4], (unsigned long)c[5], (unsigned long)c[6],
+                     (unsigned long)c[7], (unsigned long)c[8], (unsigned long)c[9]);
         // silent-gap locator: usb = zeros arrived in the packets (host side); out = zeros the engine read
         TtPrintLine("reamp gaps usb=%lu (%lu smp) out=%lu (%lu smp)",
                      (unsigned long)c[10], (unsigned long)c[11], (unsigned long)c[12], (unsigned long)c[13]);

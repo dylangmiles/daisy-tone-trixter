@@ -69,7 +69,7 @@ uint32_t tt_reamp_read(float* out_a, float* out_b, uint32_t n);  // drain n ster
 uint32_t tt_reamp_packets(void);                 // OUT packets received (bench telemetry)
 uint32_t tt_reamp_ring_fill(void);               // OUT ring fill (samples)
 void     tt_reamp_recenter(void);                // prime ring to target on play-start
-void     tt_reamp_counters(uint32_t c[14]);       // diag: padblk padsmp slips jumps fulldrop incomp pmin pmax fmin fmax (ranges reset)
+void     tt_reamp_counters(uint32_t c[15]);       // diag: padblk padsmp slips jumps fulldrop incomp pmin pmax fmin fmax gaps.. dups (ranges reset)
 
 #ifdef __cplusplus
 }
