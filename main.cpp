@@ -1000,12 +1000,12 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // No-op unless a take is running.
     recorder_push(g_work, size);
 
-    // ⚠ USB capture (4-ch, MAIN dropped 2026-12-09): ch1 CH A DRY (g_usb_dry) · ch2 CH A WET (g_usb_wet,
-    // snapshot above) · ch3 CH B DRY (g_chb = CH B chain input, post reamp-mix) · ch4 CH B WET (g_wb, its chain
-    // output incl. out.level; a `ref` = dry x in.level; `off` = silence). The studio rebuilds MAIN = ch2 + ch4
-    // (no backing/looper). No-op unless the host is recording. Never blocks.
+    // ⚠ USB capture, SPLIT-STREAM (2026-12-10): stream 1 24-bit = CH A DRY (g_usb_dry) · CH B DRY (g_chb = CH B
+    // chain input, post reamp-mix); stream 2 16-bit dithered = MAIN (g_work, final mix incl. backing + looper)
+    // · CH A WET (g_usb_wet, snapshot above) · CH B WET (g_wb, its chain output incl. out.level; a `ref` = dry x
+    // in.level; `off` = silence). No-op unless the host is recording. Never blocks.
     if(usb_rec)
-        usb_audio_push(g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
+        usb_audio_push(g_work, g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
 
     // ⚠ Charged against the block PERIOD, not against wall time: what matters is the fraction of
     // each 1.33 ms slot this callback consumes, because that is what runs out.

@@ -33,13 +33,16 @@ extern "C" PCD_HandleTypeDef       hpcd_USB_OTG_FS;
 // ⚠ STEREO REAMP / 4-CH CAPTURE (2026-12-09): audio IN 4ch×24bit = 600 B = 150 words (0x96); the freed 38 words
 // go to Rx for the 300 B stereo reamp-OUT packet (ST guide ≈ 13 + 76 + 7 ≈ 96 words; 106 leaves margin):
 //   Rx 0x6A(106)  Tx0 0x20(32)  Tx1 0x18(24)  Tx2 0x08(8)  Tx3/audio 0x96(150) = 320 ≤ 320
+// ⚠ SPLIT-STREAM (2026-12-10): the 150 audio words split into two iso-IN FIFOs, 300 B each = 75 words:
+//   Rx 0x6A(106)  Tx0 0x20(32)  Tx1 0x18(24)  Tx2 0x08(8)  Tx3 0x4B(75)  Tx4 0x4B(75) = 320 ≤ 320
 static void RecarveFifo(void)
 {
     HAL_PCDEx_SetRxFiFo(&hpcd_USB_OTG_FS, 0x6A);      // shared OUT: stereo reamp-OUT (300 B) + EP0 + CDC data
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 0, 0x20);   // EP0 control
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 1, 0x18);   // EP1 IN  = CDC data   (0x81)
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 2, 0x08);   // EP2 IN  = CDC cmd    (0x82), tiny notifications
-    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0x96);   // EP3 IN  = audio iso  (0x83), 4ch×24bit = 600 B
+    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0x4B);   // EP3 IN  = stream 1 (0x83), 2ch×24bit = 300 B
+    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 4, 0x4B);   // EP4 IN  = stream 2 (0x84), 3ch×16bit = 300 B
 }
 
 bool usb_audio_start(void)

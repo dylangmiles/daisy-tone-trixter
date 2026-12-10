@@ -15,13 +15,14 @@
 #include "usbd_core.h"
 #include "usbd_cdc.h"       // extern USBD_ClassTypeDef USBD_CDC (ST's CDC class vtable)
 
-#define TT_COMPOSITE_CFG_SIZ  277U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
+#define TT_COMPOSITE_CFG_SIZ  361U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
+                                       // + stream 2 (IT+OT 29 + IF5 55), split-stream 2026-12-10
 
 // ---- the composite configuration descriptor -------------------------------------------------------
 __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     // ---- Configuration (9) ----
     0x09, USB_DESC_TYPE_CONFIGURATION, LOBYTE(TT_COMPOSITE_CFG_SIZ), HIBYTE(TT_COMPOSITE_CFG_SIZ),
-    0x05,                   // bNumInterfaces (CDC comm+data, Audio ctl + IN stream + reamp OUT stream)
+    0x06,                   // bNumInterfaces (CDC comm+data, Audio ctl + IN stream 1 + reamp OUT + IN stream 2)
     0x01, 0x00, 0xC0, 0x32, // cfg value / iConfig / self-powered / 100 mA
 
     // ================= CDC function (IAD + IF0 comm + IF1 data) =================
@@ -46,22 +47,31 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     // The Clock Source entity (ID3) is the key addition; the host reads the rate from it (handled in
     // usbd_audio_in.c tt_audio_setup). Interface protocol is 0x20 (IP_VERSION_02_00) throughout.
     // ---- IAD: Audio (8) ----  AUDIO / (subclass 0) / IP 2.00 — spans IF2 (AC) + IF3 (AS-IN) + IF4 (AS-OUT)
-    0x08, 0x0B, AUDIO_AC_INTERFACE, 0x03, 0x01, 0x00, 0x20, 0x00,
+    0x08, 0x0B, AUDIO_AC_INTERFACE, 0x04, 0x01, 0x00, 0x20, 0x00,   // IF2..IF5 (4 interfaces)
 
     // ---- IF2: AudioControl alt 0 (9) ----  AUDIOCONTROL, protocol 0x20
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AC_INTERFACE, 0x00, 0x00, 0x01, 0x01, 0x20, 0x00,
     // AC header (9): bcdADC 2.00, bCategory I/O box, wTotalLength 75 (0x4B: +reamp IT+OT), bmControls 0
-    0x09, 0x24, 0x01, 0x00, 0x02, 0x08, 0x4B, 0x00, 0x00,
+    0x09, 0x24, 0x01, 0x00, 0x02, 0x08, 0x68, 0x00, 0x00,   // wTotalLength 104 (0x68): +stream-2 IT+OT
     // Clock Source (8): ID3, internal FIXED clock (async, not SOF-synced), freq control read-only
     0x08, 0x24, 0x0A, AUDIO_CLOCK_ID, 0x01, 0x01, 0x00, 0x00,
-    // Input Terminal (17): ID1 Microphone (0x0201), clock=ID3, 4 ch
-    0x11, 0x24, 0x02, AUDIO_IT_ID, 0x01, 0x02, 0x00, AUDIO_CLOCK_ID, AUDIO_CHANNELS,
+    // Input Terminal (17): ID1 Microphone (0x0201), clock=ID3 — stream 1, the 24-bit dries
+    0x11, 0x24, 0x02, AUDIO_IT_ID, 0x01, 0x02, 0x00, AUDIO_CLOCK_ID, AUDIO_CH1,
     0x00, 0x00, 0x00, 0x00,   // bmChannelConfig
     0x00,                     // iChannelNames
     0x00, 0x00,               // bmControls / iTerminal
     0x00,
     // Output Terminal (12): ID2 USB streaming (0x0101), from IT ID1, clock=ID3
     0x0C, 0x24, 0x03, AUDIO_OT_ID, 0x01, 0x01, 0x00, AUDIO_IT_ID, AUDIO_CLOCK_ID, 0x00, 0x00, 0x00,
+    // --- stream 2 entities (16-bit MAIN + wets), same clock ---
+    // Input Terminal (17): ID6 Microphone (0x0201), clock=ID3, 3 ch
+    0x11, 0x24, 0x02, AUDIO_IT2_ID, 0x01, 0x02, 0x00, AUDIO_CLOCK_ID, AUDIO_CH2,
+    0x00, 0x00, 0x00, 0x00,   // bmChannelConfig
+    0x00,                     // iChannelNames
+    0x00, 0x00,               // bmControls / iTerminal
+    0x00,
+    // Output Terminal (12): ID7 USB streaming (0x0101), from IT ID6, clock=ID3
+    0x0C, 0x24, 0x03, AUDIO_OT2_ID, 0x01, 0x01, 0x00, AUDIO_IT2_ID, AUDIO_CLOCK_ID, 0x00, 0x00, 0x00,
     // --- REAMP OUT path entities (host -> pedal) ---
     // Input Terminal (17): ID4 USB streaming (0x0101) INTO the device, clock=ID3, stereo (L CH A, R CH B)
     0x11, 0x24, 0x02, REAMP_IT_ID, 0x01, 0x01, 0x00, AUDIO_CLOCK_ID, REAMP_CHANNELS,
@@ -76,8 +86,8 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF3: AudioStreaming alt 1 (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
-    // AS general (16): terminal link = OT id2, PCM format, 4 ch
-    0x10, 0x24, 0x01, AUDIO_OT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, AUDIO_CHANNELS,
+    // AS general (16): terminal link = OT id2, PCM format, 2 ch (the dries)
+    0x10, 0x24, 0x01, AUDIO_OT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, AUDIO_CH1,
     0x00, 0x00, 0x00, 0x00, 0x00,
     // Format type I (6): subslot = AUDIO_SUBFRAME bytes, resolution = AUDIO_BITS
     0x06, 0x24, 0x02, 0x01, AUDIO_SUBFRAME, AUDIO_BITS,
@@ -100,6 +110,22 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     // Std iso OUT endpoint (7): 0x03, iso + ADAPTIVE (0x09, no feedback), bInterval 1
     0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x09,
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
+    // CS AS iso data endpoint (8)
+    0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+
+    // ================= IN stream 2 AudioStreaming (IF5, 16-bit MAIN + wets, ASYNC) =================
+    // ---- IF5: AudioStreaming alt 0 (idle) (9) ----
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_IN2_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
+    // ---- IF5: AudioStreaming alt 1 (9) ----
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_IN2_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
+    // AS general (16): terminal link = OT id7, PCM, 3 ch
+    0x10, 0x24, 0x01, AUDIO_OT2_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, AUDIO_CH2,
+    0x00, 0x00, 0x00, 0x00, 0x00,
+    // Format type I (6): subslot 2 bytes, resolution 16
+    0x06, 0x24, 0x02, 0x01, AUDIO_SUBFRAME2, AUDIO_BITS2,
+    // Std iso IN endpoint (7): 0x84, iso + async
+    0x07, USB_DESC_TYPE_ENDPOINT, AUDIO_IN2_EP, 0x05,
+    LOBYTE(AUDIO_MAX_PACKET2), HIBYTE(AUDIO_MAX_PACKET2), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
@@ -136,7 +162,7 @@ static uint8_t Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
     {
         if(ifn == AUDIO_AS_OUT_INTERFACE)                          // IF4: reamp OUT stream
             return tt_reamp_setup(pdev, req);
-        if(ifn == AUDIO_AS_INTERFACE || ifn == AUDIO_AC_INTERFACE) // IF3 IN stream / IF2 control
+        if(ifn == AUDIO_AS_INTERFACE || ifn == AUDIO_AS_IN2_INTERFACE || ifn == AUDIO_AC_INTERFACE) // IN streams / control
             return tt_audio_setup(pdev, req);
     }
     return USBD_CDC.Setup(pdev, req);          // everything else is CDC's (incl. its class requests)
@@ -144,7 +170,7 @@ static uint8_t Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
 
 static uint8_t DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    if(epnum == (AUDIO_IN_EP & 0x0FU)) { tt_audio_datain(pdev); return USBD_OK; }
+    if(epnum == (AUDIO_IN_EP & 0x0FU) || epnum == (AUDIO_IN2_EP & 0x0FU)) { tt_audio_datain(pdev, epnum); return USBD_OK; }
     return USBD_CDC.DataIn(pdev, epnum);       // CDC data IN (0x81) / cmd IN (0x82)
 }
 
@@ -173,8 +199,7 @@ static uint8_t SOF(USBD_HandleTypeDef *pdev)
 
 static uint8_t IsoINIncomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    (void)epnum;
-    tt_audio_isoincomplete(pdev);
+    tt_audio_isoincomplete(pdev, epnum);   // per-EP: re-sends that stream's missed packet
     return USBD_OK;
 }
 
