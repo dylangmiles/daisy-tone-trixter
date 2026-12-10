@@ -1185,14 +1185,23 @@ static bool           g_phantom_want  = false; // CH B's preset asks for 48 V (p
 //   - it STAYS on only across a direct switch to another preset that also wants it (the mic it was
 //     armed for is still the one plugged in). Any non-phantom preset in between drops it.
 //   - boot, return-from-Sync and song picks therefore never energise it.
-// One setter so the GPIO and the state can never disagree.
-static void PhantomSet(bool on)
+//   - ⚠ ON IS REFUSED unless CH B's loaded preset WANTS it (voice/ref + `phantom: on`), 2026-12-10. The gate
+//     lives HERE so every path -- menu 48V row, quick 48V, console `phantom on`, the studio -- gets it.
+//     A dynamic/ribbon mic on a preset without `phantom: on` can't get 48 V from anywhere.
+// One setter so the GPIO and the state can never disagree. Returns false if ON was refused.
+static bool PhantomSet(bool on)
 {
+    if(on && !g_phantom_want)
+    {
+        TtPrintLine("  phantom refused: CH B preset has no `phantom: on` (voice/ref only)");
+        return false;
+    }
     if(on != g_phantom_on)
         TtPrintLine("  phantom 48V -> %s", on ? "ON  (condenser only -- NO dynamic/ribbon mic!)" : "off");
     g_phantom_on = on;
     if(g_phantom_ready)
         g_phantom_en.Write(on);
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2272,7 +2281,7 @@ static void FsendPump(void)
 //
 // ⚠ g_ir_active is cleared FIRST so the callback stops touching the convolver before it is
 // re-initialised, with a short delay to let any in-flight block finish.
-static void PhantomSet(bool on);   // defined with the phantom GPIO below
+static bool PhantomSet(bool on);   // defined with the phantom GPIO below
 
 // CH B with no preset at all: the `off` kind (power-on default, or a b.preset the card lacks). Silent,
 // skipped by the callback, phantom off.
@@ -3117,7 +3126,7 @@ static void HandleCommand(const char* line)
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
         TtPrintLine("  lplevel <0..2>    looper playback level");
         TtPrintLine("  tuner on|off      tuner");
-        TtPrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row)");
+        TtPrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row). ON refused unless CH B preset has phantom: on");
         TtPrintLine("  gr on|off         GR band on the home screen");
         TtPrintLine("  meters on|off     home meter repaints (off = quiet I2C)");
         TtPrintLine("  i2c 100|400|1000  bus clock kHz -- see the note, edges not clock");
@@ -3393,7 +3402,8 @@ static void HandleCommand(const char* line)
     {
         // ⚠ Bring the boost up with NO mic connected (or a condenser only). A dynamic/ribbon mic can
         // be damaged by phantom. Measure the 48 V rail + XLR pins 2/3 (each ~48 V, matched) unloaded.
-        PhantomSet(strcmp(line + 8, "on") == 0);   // override until the next CH B preset load
+        // ON only if CH B's preset wants it (PhantomSet refuses otherwise); stays until the next CH B preset load
+        PhantomSet(strcmp(line + 8, "on") == 0);
         TtPrintLine("phantom 48V = %s  (D26 %s)%s", g_phantom_on ? "ON" : "off",
                      g_phantom_on ? "HIGH" : "LOW",
                      g_phantom_on ? "  -- NO dynamic/ribbon mic connected!" : "");
@@ -3754,8 +3764,10 @@ static void HandleCommand(const char* line)
         TtPrintLine("    lp.level    = %6.2f    [0..2]  looper playback", (double)looper_level());
         TtPrintLine("    heap        = %lu / %lu B  (D2 SRAM high-water: 2 convolvers + CH B FX)",
                      (unsigned long)HeapUsed(), (unsigned long)(kHeapLimit - 0x30008000u));
-        TtPrintLine("    bypass=%s  tuner=%s  phantom=%s  focus=%c", g_dsp_bypass ? "on" : "off",
-                     g_tuner_on ? "on" : "off", g_phantom_on ? "on" : "off", dsp_chain_ch_letter(g_focus));
+        // want = CH B's preset asks for 48 V (voice/ref + `phantom: on`): the studio enables its 48V button on it
+        TtPrintLine("    bypass=%s  tuner=%s  phantom=%s  want=%s  focus=%c", g_dsp_bypass ? "on" : "off",
+                     g_tuner_on ? "on" : "off", g_phantom_on ? "on" : "off", g_phantom_want ? "on" : "off",
+                     dsp_chain_ch_letter(g_focus));
         return;
     }
 
