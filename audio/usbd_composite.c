@@ -15,7 +15,7 @@
 #include "usbd_core.h"
 #include "usbd_cdc.h"       // extern USBD_ClassTypeDef USBD_CDC (ST's CDC class vtable)
 
-#define TT_COMPOSITE_CFG_SIZ  361U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
+#define TT_COMPOSITE_CFG_SIZ  368U     // + reamp feedback EP (7), 2026-12-10     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
                                        // + stream 2 (IT+OT 29 + IF5 55), split-stream 2026-12-10
 
 // ---- the composite configuration descriptor -------------------------------------------------------
@@ -101,17 +101,20 @@ __ALIGN_BEGIN static uint8_t s_cfg[TT_COMPOSITE_CFG_SIZ] __ALIGN_END = {
     // ---- IF4: AudioStreaming alt 0 (idle) (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF4: AudioStreaming alt 1 (9) ----
-    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x02, 0x01, 0x02, 0x20, 0x00,   // 2 EPs: data + feedback
     // AS general (16): terminal link = IT id4, PCM, stereo
     0x10, 0x24, 0x01, REAMP_IT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00, 0x00,
     // Format type I (6): subslot = AUDIO_SUBFRAME bytes, resolution = AUDIO_BITS
     0x06, 0x24, 0x02, 0x01, AUDIO_SUBFRAME, AUDIO_BITS,
-    // Std iso OUT endpoint (7): 0x03, iso + ADAPTIVE (0x09, no feedback), bInterval 1
-    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x09,
+    // Std iso OUT endpoint (7): 0x03, iso + ASYNC (0x05) — paced by the feedback EP below (2026-12-10; was
+    // ADAPTIVE 0x09, which let macOS drift its model of the pedal clock and insert silence), bInterval 1
+    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x05,
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Std iso IN FEEDBACK endpoint (7): 0x85, iso + no-sync + FEEDBACK usage (0x11), 3 bytes (FS 10.14), every frame
+    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_FB_EP, 0x11, REAMP_FB_PACKET, 0x00, 0x01,
 
     // ================= IN stream 2 AudioStreaming (IF5, 16-bit MAIN + wets, ASYNC) =================
     // ---- IF5: AudioStreaming alt 0 (idle) (9) ----
@@ -171,6 +174,7 @@ static uint8_t Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
 static uint8_t DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     if(epnum == (AUDIO_IN_EP & 0x0FU) || epnum == (AUDIO_IN2_EP & 0x0FU)) { tt_audio_datain(pdev, epnum); return USBD_OK; }
+    if(epnum == (REAMP_FB_EP & 0x0FU)) { tt_reamp_fb_datain(pdev); return USBD_OK; }
     return USBD_CDC.DataIn(pdev, epnum);       // CDC data IN (0x81) / cmd IN (0x82)
 }
 
@@ -199,7 +203,8 @@ static uint8_t SOF(USBD_HandleTypeDef *pdev)
 
 static uint8_t IsoINIncomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    tt_audio_isoincomplete(pdev, epnum);   // per-EP: re-sends that stream's missed packet
+    if(epnum == (REAMP_FB_EP & 0x0FU)) tt_reamp_fb_isoincomplete(pdev);
+    else tt_audio_isoincomplete(pdev, epnum);   // per-EP: re-sends that stream's missed packet
     return USBD_OK;
 }
 

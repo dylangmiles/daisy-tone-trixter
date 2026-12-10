@@ -389,6 +389,51 @@ static volatile uint32_t s_ro_fmin = 0xFFFFFFFFu, s_ro_fmax = 0;   // ring fill 
 // audio engine READS — gaps in "usb" = the host sent zeros; gaps only in "out" = made inside the pedal.
 typedef struct { uint32_t run, cnt, smp; } ZeroRuns;
 static ZeroRuns s_zr_usb, s_zr_out;
+
+// ⚠ EXPLICIT FEEDBACK (2026-12-10) — the real fix for "reamp goes underwater/crackly". The OUT EP was ADAPTIVE
+// with no feedback, so macOS modelled the pedal's clock on its own and, as that model drifted, inserted runs of
+// silence INTO the packets (proven: pedal `reamp gaps usb=` while the studio callback was clean). Now the EP
+// is ASYNC + this feedback EP: every frame the pedal tells the host exactly how many samples/frame to send
+// (10.14 fixed point), servoed on the ring fill so it holds at REAMP_TARGET. The slip / re-center / pad nets
+// below stay as safety — with feedback working they should stay at 0 (that's the bench check).
+static uint8_t           s_fb_buf[4] __attribute__((aligned(4)));
+static volatile uint8_t  s_fb_on    = 0;
+static volatile uint32_t s_fb_value = 48U << 14;   // last value sent (for `reamp`)
+static volatile uint32_t s_fb_sent  = 0;           // feedback packets armed
+static int32_t           s_fb_favg  = 0;           // fill EMA, <<6 (τ ≈ 64 frames — smooths the 64-sample block sawtooth)
+
+static uint32_t FeedbackValue(void)
+{
+    const int32_t fill = (int32_t)(s_ro_wr - s_ro_rd);
+    if(s_fb_favg == 0) s_fb_favg = fill << 6;
+    else               s_fb_favg += fill - (s_fb_favg >> 6);
+    const int32_t err = (int32_t)REAMP_TARGET - (s_fb_favg >> 6);   // + = too empty -> ask for more
+    // ~16 units (of 2^-14 samples/frame) per sample of error ≈ corrects an error in ~1 s; clamp ±0.25 sample/frame
+    // (±0.5 % — far beyond any real crystal drift, so a glitch can't swing the host hard).
+    int32_t adj = err * 16;
+    if(adj >  4096) adj =  4096;
+    if(adj < -4096) adj = -4096;
+    return (uint32_t)((int32_t)(48U << 14) + adj);
+}
+
+static void FeedbackSend(USBD_HandleTypeDef *pdev)
+{
+    const uint32_t v = FeedbackValue();
+    s_fb_value = v;
+    s_fb_buf[0] = (uint8_t)v; s_fb_buf[1] = (uint8_t)(v >> 8); s_fb_buf[2] = (uint8_t)(v >> 16);
+    s_fb_sent++;
+    USBD_LL_Transmit(pdev, REAMP_FB_EP, s_fb_buf, REAMP_FB_PACKET);
+}
+
+void tt_reamp_fb_datain(USBD_HandleTypeDef *pdev)        { if(s_fb_on) FeedbackSend(pdev); }
+void tt_reamp_fb_isoincomplete(USBD_HandleTypeDef *pdev)
+{
+    if(!s_fb_on) return;
+    USBD_LL_FlushEP(pdev, REAMP_FB_EP);
+    FeedbackSend(pdev);
+}
+uint32_t tt_reamp_fb(void)      { return s_fb_value; }
+uint32_t tt_reamp_fb_sent(void) { return s_fb_sent; }
 static inline void zr_feed(ZeroRuns *z, int is_zero)
 {
     if(is_zero) { z->run++; return; }
@@ -410,7 +455,8 @@ void tt_reamp_recenter(void) { s_ro_recenter = 1; }
 void tt_reamp_deinit(USBD_HandleTypeDef *pdev)
 {
     if(s_ro_streaming) USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
-    s_ro_alt = 0; s_ro_streaming = 0;
+    if(s_fb_on) USBD_LL_CloseEP(pdev, REAMP_FB_EP);
+    s_ro_alt = 0; s_ro_streaming = 0; s_fb_on = 0;
 }
 
 static void ReampStart(USBD_HandleTypeDef *pdev)
@@ -421,11 +467,23 @@ static void ReampStart(USBD_HandleTypeDef *pdev)
     s_ro_recenter = 0;
     s_ro_streaming = 1;
     USBD_LL_PrepareReceive(pdev, REAMP_OUT_EP, s_ro_rx, REAMP_MAX_PACKET);  // arm the first receive
+    USBD_LL_OpenEP(pdev, REAMP_FB_EP, USBD_EP_TYPE_ISOC, REAMP_FB_PACKET);
+    pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 1U;
+    s_fb_favg = 0;
+    s_fb_on = 1;
+    FeedbackSend(pdev);                                                      // first value; DataIn keeps it going
 }
 
 static void ReampStop(USBD_HandleTypeDef *pdev)
 {
     s_ro_streaming = 0;
+    if(s_fb_on)
+    {
+        s_fb_on = 0;
+        USBD_LL_FlushEP(pdev, REAMP_FB_EP);
+        USBD_LL_CloseEP(pdev, REAMP_FB_EP);
+        pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 0U;
+    }
     USBD_LL_FlushEP(pdev, REAMP_OUT_EP);
     USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
     pdev->ep_out[REAMP_OUT_EP & 0x0FU].is_used = 0U;

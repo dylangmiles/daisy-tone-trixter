@@ -63,6 +63,8 @@ extern "C" {
 #define AUDIO_AS_OUT_INTERFACE 4U      // 2nd AudioStreaming interface (the OUT stream)
 #define REAMP_IT_ID           0x04U    // Input Terminal: USB streaming (OUT audio enters here)
 #define REAMP_OT_ID           0x05U    // Output Terminal: to the pedal (jack / chain input)
+#define REAMP_FB_EP           0x85U    // iso IN explicit FEEDBACK for the reamp OUT (2026-12-10): 10.14 samples/frame
+#define REAMP_FB_PACKET       3U       // FS feedback = 3 bytes (10.14)
 #define REAMP_CHANNELS        2U       // STEREO reamp (2026-12-09): L = CH A source (guitar DRY), R = CH B (mic)
 #define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * AUDIO_SUBFRAME)  // 50*2*3 = 300
 
@@ -72,6 +74,8 @@ void    tt_audio_deinit(USBD_HandleTypeDef* pdev);              // close EP if o
 uint8_t tt_audio_setup(USBD_HandleTypeDef* pdev, USBD_SetupReqTypedef* req);  // IF2/IF3 requests
 void    tt_audio_datain(USBD_HandleTypeDef* pdev, uint8_t epnum);        // iso-IN complete -> next frame pair
 void    tt_audio_isoincomplete(USBD_HandleTypeDef* pdev, uint8_t epnum); // missed IN token -> re-arm
+void    tt_reamp_fb_datain(USBD_HandleTypeDef* pdev);           // feedback sent -> queue the next value
+void    tt_reamp_fb_isoincomplete(USBD_HandleTypeDef* pdev);    // feedback token missed -> re-arm
 
 // ---- producer + status (also declared in usb_audio.h for app use) ---------------------------------
 uint8_t  tt_audio_streaming(void);
