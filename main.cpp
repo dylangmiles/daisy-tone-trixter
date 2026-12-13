@@ -3272,6 +3272,15 @@ static void HandleCommand(const char* line)
         TtPrintLine("usbaud: %s", buf);
         return;
     }
+    if(strcmp(line, "usbev") == 0 || strcmp(line, "usbev clear") == 0)
+    {
+        // USB episode log (2026-12-13): one line per iso-IN miss burst / underrun, with timing that splits
+        // host-skipped-polls vs pedal-IRQ-masked vs producer stall. `usbev clear` resets it.
+        if(line[5] == ' ') { usb_audio_ev_clear(); TtPrintLine("usbev cleared"); return; }
+        char buf[320];
+        for(int i = 0; usb_audio_ev_line(i, buf, sizeof(buf)); i++) TtPrintLine("%s", buf);
+        return;
+    }
     if(strcmp(line, "usbstat") == 0)
     {
         // Machine-parseable USB-health line for the studio panel (polled ~1/s). Packet-size histogram
@@ -4384,6 +4393,7 @@ int main(void)
         WatchdogKick();            // foreground alive -> pet the dog
         CrashPhase(PH_IDLE);       // breadcrumb: nothing risky in progress
         g_loop_iter++;             // StallCheckTick: the foreground made a pass
+        usb_audio_loop_mark();     // USB episode instrumentation: main-loop age at an episode
         CRUMB();
         uint32_t t = System::GetNow();
 

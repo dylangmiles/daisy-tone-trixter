@@ -96,3 +96,53 @@ void usb_audio_stat(char *out, int cap)
              (unsigned long)tt_audio_ring_fill(), (unsigned long)fmn, (unsigned long)fmx,
              (unsigned long)h[0], (unsigned long)h[1], (unsigned long)h[2], (unsigned long)h[3]);
 }
+
+// ---- USB episode instrumentation (2026-12-13) — see usbd_audio_in.c ---------------------------------
+void usb_audio_loop_mark(void) { tt_audio_loop_mark(); }
+void usb_audio_ev_clear(void)  { tt_audio_ev_clear(); }
+
+// Verdict from the timing (thresholds: SOF nominal 1000 us, push nominal 1333 us).
+static const char* EvVerdict(const tt_usb_ev_t& e)
+{
+    const uint32_t sof  = e.sofgap_us  > e.sofgap_lead_us  ? e.sofgap_us  : e.sofgap_lead_us;
+    const uint32_t push = e.pushgap_us > e.pushgap_lead_us ? e.pushgap_us : e.pushgap_lead_us;
+    const bool sof_bad  = sof > 1500U || e.fn_skips > 0;
+    const bool push_bad = push > 2500U;
+    if(e.cause == 2 && e.ii[0] == 0 && e.ii[1] == 0) return push_bad ? "UNDERRUN+PRODUCER-STALL" : "UNDERRUN-ONLY";
+    if(!sof_bad && !push_bad) return "HOST-SKIPPED-POLLS";
+    if(sof_bad && push_bad)   return "PEDAL-IRQS-MASKED";
+    if(sof_bad)               return "SOF-GAP(host-or-OTG-isr)";
+    return "PRODUCER-STALL";
+}
+
+// Line 0 = header; lines 1..n = the retained episodes, oldest first. Returns false past the end.
+bool usb_audio_ev_line(int i, char* out, int cap)
+{
+    const uint32_t total = tt_audio_ev_total();
+    const uint32_t slots = tt_audio_ev_slots();
+    const uint32_t first = total > slots ? total - slots : 0;
+    if(i == 0)
+    {
+        uint32_t sg, pg; uint8_t open;
+        tt_audio_ev_maxima(&sg, &pg, &open);
+        snprintf(out, cap, "usbev total=%lu shown=%lu open=%u now=%lu ms | worst ever: sofgap=%lu us pushgap=%lu us",
+                 (unsigned long)total, (unsigned long)(total - first), (unsigned)open,
+                 (unsigned long)HAL_GetTick(), (unsigned long)sg, (unsigned long)pg);
+        return true;
+    }
+    const uint32_t seq = first + (uint32_t)(i - 1);
+    tt_usb_ev_t e, prev;
+    if(!tt_audio_ev_get(seq, &e)) return false;
+    const uint32_t dt = (seq > first && tt_audio_ev_get(seq - 1, &prev)) ? e.t_ms - prev.t_ms : 0;
+    snprintf(out, cap,
+             "usbev #%lu t=%lu.%03lus dt=%lu.%03lus %s | ii=%u/%u run=%u/%u sof=%lu(lead %lu)us fn=%u/%u "
+             "push=%lu(lead %lu)us loop=%lums fill=%u>%u>%u p47/49/50=%u/%u/%u un=%u@%ums(%u/%u)",
+             (unsigned long)seq, (unsigned long)(e.t_ms / 1000), (unsigned long)(e.t_ms % 1000),
+             (unsigned long)(dt / 1000), (unsigned long)(dt % 1000), EvVerdict(e),
+             e.ii[0], e.ii[1], e.run_max[0], e.run_max[1],
+             (unsigned long)e.sofgap_us, (unsigned long)e.sofgap_lead_us, e.fn_skips, e.fn_jump_max,
+             (unsigned long)e.pushgap_us, (unsigned long)e.pushgap_lead_us, (unsigned long)e.loop_age_ms,
+             e.fill0, e.fill_max, e.fill_min, e.p47, e.p49, e.p50,
+             e.un, e.un_at_ms, e.un_pkt, e.un_have);
+    return true;
+}

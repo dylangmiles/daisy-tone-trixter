@@ -81,7 +81,35 @@ uint32_t tt_audio_overruns(void);
 uint32_t tt_audio_isoincomp(void);
 uint32_t tt_audio_recenter(void);
 uint32_t tt_audio_sof_count(void);
-void     tt_audio_sof(void);
+void     tt_audio_sof(USBD_HandleTypeDef* pdev);
+
+// ---- USB episode instrumentation (2026-12-13; see usbd_audio_in.c) ----------------------------------
+typedef struct {
+    uint32_t t_ms;            // HAL tick at the episode's first event
+    uint32_t last_ms;         // last miss/underrun (episode closes 1.5 s after it)
+    uint32_t sofgap_us;       // longest SOF-to-SOF interval inside the episode
+    uint32_t sofgap_lead_us;  // longest SOF interval in the 100-200 ms before it opened
+    uint32_t pushgap_us;      // longest audio-callback push interval inside (nominal 1333)
+    uint32_t pushgap_lead_us; // ...and in the 100-200 ms before
+    uint32_t loop_age_ms;     // ms since the main loop's last pass when it opened
+    uint16_t ii[2];           // iso-IN misses per EP (stream 1 dries / stream 2 main+wets)
+    uint16_t run_max[2];      // longest consecutive-miss run per EP
+    uint16_t fn_skips;        // SOFs whose frame number did not advance by exactly 1
+    uint16_t fn_jump_max;     // biggest frame-number jump
+    uint16_t fill0, fill_max, fill_min;  // ring fill (frames) at open / peak / trough
+    uint16_t p47, p49, p50;   // packet sizes sent during the episode
+    uint16_t un;              // underruns (short packets) during the episode
+    uint16_t un_at_ms;        // ms after open of the first underrun
+    uint8_t  un_pkt, un_have; // that packet's size and the frames that were available
+    uint8_t  cause;           // 1 = iso-incomplete, 2 = underrun
+    uint8_t  open;
+} tt_usb_ev_t;
+void     tt_audio_loop_mark(void);                     // main loop: once per pass
+uint32_t tt_audio_ev_total(void);
+uint32_t tt_audio_ev_slots(void);
+int      tt_audio_ev_get(uint32_t seq, tt_usb_ev_t* out);
+void     tt_audio_ev_maxima(uint32_t* sofgap_us, uint32_t* pushgap_us, uint8_t* open);
+void     tt_audio_ev_clear(void);
 void     tt_audio_hist_take(uint32_t out[4]);
 void     tt_audio_fill_range_take(uint32_t *mn, uint32_t *mx);
 uint32_t tt_audio_ring_fill(void);
