@@ -448,10 +448,14 @@ static void ev_close(void)
 static void ev_sof(USBD_HandleTypeDef *pdev)
 {
     const uint32_t c = cyc_now();
-    const uint32_t gap = (c - s_last_sof_cyc) / s_cyc_per_us;
     const uint32_t now = HAL_GetTick();
     PCD_HandleTypeDef *hpcd = (PCD_HandleTypeDef *)pdev->pData;
     const uint32_t fn = hpcd ? ((USB_OTG_DeviceTypeDef *)((uint32_t)hpcd->Instance + USB_OTG_DEVICE_BASE))->DSTS >> 8 & 0x3FFFU : 0;
+    // ⚠ The class SOF callback fires TWICE per 1 ms frame here (sof ≈ 2×fr in usbstat, long-standing). The
+    // duplicate has the same frame number: ignore it, so gaps are frame-to-frame and only a real forward
+    // jump (d > 1) counts as a frame skip.
+    if(s_last_fn != 0xFFFFFFFFU && fn == s_last_fn) return;
+    const uint32_t gap = (c - s_last_sof_cyc) / s_cyc_per_us;
     if(s_last_sof_cyc != 0)
     {
         ev_bucket_roll(now);
@@ -463,7 +467,7 @@ static void ev_sof(USBD_HandleTypeDef *pdev)
             if(s_last_fn != 0xFFFFFFFFU)
             {
                 const uint32_t d = (fn - s_last_fn) & 0x3FFFU;
-                if(d != 1U) { s_cur.fn_skips++; if(d > s_cur.fn_jump_max) s_cur.fn_jump_max = d; }
+                if(d > 1U) { s_cur.fn_skips++; if(d > s_cur.fn_jump_max) s_cur.fn_jump_max = d; }
             }
         }
     }
