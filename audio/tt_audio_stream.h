@@ -101,7 +101,6 @@ typedef struct {
     uint16_t un;              // underruns (short packets) during the episode
     uint16_t un_at_ms;        // ms after open of the first underrun
     uint8_t  un_pkt, un_have; // that packet's size and the frames that were available
-    uint16_t lag_max;         // most frames one stream fell behind the other (caught up afterwards)
     uint8_t  cause;           // 1 = iso-incomplete, 2 = underrun
     uint8_t  open;
 } tt_usb_ev_t;
@@ -111,7 +110,6 @@ uint32_t tt_audio_ev_slots(void);
 int      tt_audio_ev_get(uint32_t seq, tt_usb_ev_t* out);
 void     tt_audio_ev_maxima(uint32_t* sofgap_us, uint32_t* pushgap_us, uint8_t* open);
 void     tt_audio_ev_clear(void);
-uint32_t tt_audio_slips(void);                         // lag abandoned (alignment slips)
 void     tt_audio_hist_take(uint32_t out[4]);
 void     tt_audio_fill_range_take(uint32_t *mn, uint32_t *mx);
 uint32_t tt_audio_ring_fill(void);

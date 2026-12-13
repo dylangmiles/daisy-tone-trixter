@@ -26,12 +26,7 @@
 #define RING_WORDS         16384U
 #define RING_MASK          (RING_WORDS - 1U)
 static int32_t  s_ring[RING_WORDS] __attribute__((section(".sdram_bss")));
-static volatile uint32_t  s_wr, s_rd;            // s_rd = the LEADING stream's read index (see BuildAndSend)
-static volatile uint32_t  s_rmin;                // the LAGGING open stream's read index (producer overflow guard)
-static volatile uint32_t  s_lag[2]    = {0, 0};  // frames each stream is behind s_rd (catch-up after a host miss)
-static volatile uint8_t   s_missed[2] = {0, 0};  // EP's armed packet was missed by the host and is being re-sent
-static volatile uint32_t  s_slips     = 0;       // lag exceeded LAG_MAX and was abandoned (alignment slip!)
-#define LAG_MAX 2000U                             // frames; ring is 3276 frames, lead fill <= 1024 (re-center)
+static volatile uint32_t  s_wr, s_rd;
 
 static volatile uint8_t   s_alt        = 0;   // IF3 (stream 1) alt
 static volatile uint8_t   s_alt2       = 0;   // IF5 (stream 2) alt
@@ -61,8 +56,7 @@ static uint8_t  s_tx2[AUDIO_MAX_PACKET2] __attribute__((aligned(4), section(".sd
 // and only once BOTH open endpoints have finished their previous packet, so stream 1 (dries) and stream 2
 // (MAIN + wets) carry identical sample counts frame after frame — they can't drift apart. A packet the host
 // MISSED (iso-incomplete) is RE-SENT unchanged rather than dropped: dropping it from one stream only would slip
-// that stream a packet behind the other for good. ⚠ Since 2026-12-13 the OTHER stream no longer waits for the
-// re-send: the missed stream lags and catches up with bigger packets (see BuildAndSend), so counts still match.
+// that stream a packet behind the other for good.
 static volatile uint8_t  s_on[2]   = {0, 0};   // EP open (its interface at alt 1)
 static volatile uint8_t  s_busy[2] = {0, 0};   // a packet is armed on that EP
 static uint32_t          s_len[2]  = {0, 0};   // armed packet length (bytes), for a re-send
@@ -84,13 +78,6 @@ static void ev_push(void);
 static void ev_open(uint8_t cause);
 static void ev_sof(USBD_HandleTypeDef *pdev);
 static void ev_init_clock(void);
-static void ev_lag(uint32_t lag);
-static void UpdateRmin(void)
-{
-    uint32_t lag = 0;
-    for(int k = 0; k < 2; k++) if(s_on[k] && s_lag[k] > lag) lag = s_lag[k];
-    s_rmin = s_rd - lag * AUDIO_RING_CH;
-}
 static uint32_t s_run[2];
 static uint32_t s_last_sof_cyc, s_last_push_cyc, s_last_fn;
 static tt_usb_ev_t s_cur;
@@ -143,75 +130,37 @@ static void BuildAndSend(USBD_HandleTypeDef *pdev)
     if(have < samples) s_underruns++;
     ev_packet(fill, samples, have);
 
-    // ⚠ PER-STREAM CATCH-UP (2026-12-13). `usbev` proved macOS sometimes skips ~19 CONSECUTIVE polls on ONE
-    // stream (stream 1, the dries) while SOFs and audio stay on time. Holding the whole PAIR until that packet
-    // was collected stalled stream 2 too (MAIN + wets = the studio monitor), backed the ring up ~700-900
-    // frames, drained it at p50 and ended in an underrun. Now a stream whose packet is still being re-sent
-    // (s_missed) is SKIPPED by the builder and falls behind by `have` frames (s_lag); the other stream keeps
-    // one packet per frame. When the late stream is collected it reads from `lead - lag` and sends up to
-    // (AUDIO_MAX_SAMPLES - samples) EXTRA frames per packet until level. Nothing is dropped, so both streams
-    // still deliver identical sample COUNTS (the alignment the studio's DRY<->WET tools rely on); in normal
-    // running lag = 0 and both packets are identical in size, exactly as before.
-    // s_rd is the LEADER's read index (controller + fill telemetry); s_rmin = the laggard's (overflow guard).
-    uint32_t send[2] = {0, 0};
-    for(int k = 0; k < 2; k++)
+    uint8_t *d1 = s_tx, *d2 = s_tx2;
+    uint32_t rd = s_rd;
+    for(uint32_t f = 0; f < samples; f++)
     {
-        if(!s_on[k]) continue;
-        if(s_busy[k])                                   // only when missed: its packet is being re-sent
+        int32_t v[AUDIO_RING_CH] = {0, 0, 0, 0, 0};          // pad on underrun
+        if(f < have)
+            for(uint32_t c = 0; c < AUDIO_RING_CH; c++) v[c] = s_ring[rd++ & RING_MASK];
+        for(uint32_t c = 0; c < AUDIO_CH1; c++)              // stream 1: A DRY, B DRY — 24-bit LE
         {
-            s_lag[k] += have;
-            if(s_lag[k] > LAG_MAX) { s_lag[k] = 0; s_slips++; }   // can't catch up: re-align (one slip)
-            continue;
+            *d1++ = (uint8_t)(v[c]); *d1++ = (uint8_t)(v[c] >> 8); *d1++ = (uint8_t)(v[c] >> 16);
         }
-        uint32_t extra = s_lag[k];
-        if(extra > AUDIO_MAX_SAMPLES - samples) extra = AUDIO_MAX_SAMPLES - samples;
-        const uint32_t real  = have + extra;            // ring frames this packet carries
-        const uint32_t total = samples + extra;         // + zero pad on an underrun (same pad as the leader)
-        uint32_t rd = s_rd - s_lag[k] * AUDIO_RING_CH;
-        uint8_t *d = (k == 0) ? s_tx : s_tx2;
-        for(uint32_t f = 0; f < total; f++)
+        for(uint32_t c = AUDIO_CH1; c < AUDIO_RING_CH; c++)  // stream 2: MAIN, A WET, B WET — 16-bit dithered
         {
-            int32_t v[AUDIO_RING_CH] = {0, 0, 0, 0, 0};      // pad on underrun
-            if(f < real)
-                for(uint32_t c = 0; c < AUDIO_RING_CH; c++) v[c] = s_ring[rd++ & RING_MASK];
-            if(k == 0)
-                for(uint32_t c = 0; c < AUDIO_CH1; c++)          // stream 1: A DRY, B DRY — 24-bit LE
-                {
-                    *d++ = (uint8_t)(v[c]); *d++ = (uint8_t)(v[c] >> 8); *d++ = (uint8_t)(v[c] >> 16);
-                }
-            else
-                for(uint32_t c = AUDIO_CH1; c < AUDIO_RING_CH; c++)  // stream 2: MAIN, A WET, B WET — 16-bit dithered
-                {
-                    const int16_t q = to16_dither(v[c]);
-                    *d++ = (uint8_t)(q); *d++ = (uint8_t)((uint16_t)q >> 8);
-                }
+            const int16_t q = to16_dither(v[c]);
+            *d2++ = (uint8_t)(q); *d2++ = (uint8_t)((uint16_t)q >> 8);
         }
-        s_lag[k] -= extra;
-        s_len[k] = (k == 0) ? total * AUDIO_CH1 * AUDIO_SUBFRAME : total * AUDIO_CH2 * AUDIO_SUBFRAME2;
-        send[k] = 1;
     }
-    s_rd += have * AUDIO_RING_CH;
-    UpdateRmin();
-    ev_lag(s_lag[0] > s_lag[1] ? s_lag[0] : s_lag[1]);
+    s_rd = rd;
     s_frames++;
-    if(send[0]) { s_busy[0] = 1; USBD_LL_Transmit(pdev, AUDIO_IN_EP,  s_tx,  s_len[0]); }
-    if(send[1]) { s_busy[1] = 1; USBD_LL_Transmit(pdev, AUDIO_IN2_EP, s_tx2, s_len[1]); }
+    s_len[0] = samples * AUDIO_CH1 * AUDIO_SUBFRAME;
+    s_len[1] = samples * AUDIO_CH2 * AUDIO_SUBFRAME2;
+    if(s_on[0]) { s_busy[0] = 1; USBD_LL_Transmit(pdev, AUDIO_IN_EP,  s_tx,  s_len[0]); }
+    if(s_on[1]) { s_busy[1] = 1; USBD_LL_Transmit(pdev, AUDIO_IN2_EP, s_tx2, s_len[1]); }
 }
 
-// Build the next pair when every OPEN endpoint is idle — or held only by a MISSED packet being re-sent
-// (that stream is skipped and catches up later; see BuildAndSend). An EP that is merely in flight is waited on,
-// as before, so in normal running the two streams still go out as identical pairs.
+// Build the next pair only when every OPEN endpoint is idle (lockstep).
 static void TrySend(USBD_HandleTypeDef *pdev)
 {
     if(!s_streaming) return;
-    int ready = 0;
-    for(int k = 0; k < 2; k++)
-    {
-        if(!s_on[k]) continue;
-        if(s_busy[k] && !s_missed[k]) return;
-        if(!s_busy[k]) ready = 1;
-    }
-    if(ready) BuildAndSend(pdev);
+    if((s_on[0] && s_busy[0]) || (s_on[1] && s_busy[1])) return;
+    BuildAndSend(pdev);
 }
 
 // ---- producer: audio callback, once per block -----------------------------------------------------
@@ -229,7 +178,7 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
     if(!s_streaming) return;
     ev_push();
     const uint32_t wr   = s_wr;
-    const uint32_t fill = wr - s_rmin;               // guard the LAGGING stream's unread frames
+    const uint32_t fill = wr - s_rd;
     if((RING_WORDS - fill) < (n * AUDIO_RING_CH)) { s_overruns++; return; }   // would overflow -> drop
     uint32_t w = wr;
     for(uint32_t i = 0; i < n; i++)
@@ -247,8 +196,7 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
 // ---- ops called by the composite class ------------------------------------------------------------
 void tt_audio_init(void)
 {
-    s_alt = 0; s_alt2 = 0; s_streaming = 0; s_wr = s_rd = s_rmin = 0; s_favg = 0;
-    s_lag[0] = s_lag[1] = 0; s_missed[0] = s_missed[1] = 0;
+    s_alt = 0; s_alt2 = 0; s_streaming = 0; s_wr = s_rd = 0; s_favg = 0;
     s_on[0] = s_on[1] = 0; s_busy[0] = s_busy[1] = 0;
     ev_init_clock();
 }
@@ -258,8 +206,7 @@ static uint8_t ep_of(int k) { return k == 0 ? AUDIO_IN_EP : AUDIO_IN2_EP; }
 static void CloseOne(USBD_HandleTypeDef *pdev, int k)
 {
     if(!s_on[k]) return;
-    s_on[k] = 0; s_busy[k] = 0; s_missed[k] = 0; s_lag[k] = 0;
-    UpdateRmin();
+    s_on[k] = 0; s_busy[k] = 0;
     USBD_LL_FlushEP(pdev, ep_of(k));
     USBD_LL_CloseEP(pdev, ep_of(k));
     pdev->ep_in[ep_of(k) & 0x0FU].is_used = 0U;
@@ -283,16 +230,13 @@ static void OpenOne(USBD_HandleTypeDef *pdev, int k)
     s_busy[k] = 0;
     if(!s_streaming)
     {
-        s_wr = s_rd = s_rmin = 0;
-        s_lag[0] = s_lag[1] = 0;
+        s_wr = s_rd = 0;
         s_favg = 0;                  // fresh fill filter each time recording (re)starts
         s_last_sof_cyc = s_last_push_cyc = 0;   // instrumentation: no bogus gap across a stream restart
         s_last_fn = 0xFFFFFFFFU;
     }
-    s_lag[k] = 0; s_missed[k] = 0;   // a joining stream starts level with the leader
     s_on[k] = 1;
     s_streaming = 1;
-    UpdateRmin();
     TrySend(pdev);                   // prime: the first transmit starts the DataIn cadence
 }
 
@@ -385,7 +329,6 @@ void tt_audio_datain(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     const int k = (epnum == (AUDIO_IN_EP & 0x0FU)) ? 0 : 1;
     s_busy[k] = 0;
-    s_missed[k] = 0;                 // a re-sent packet got through: this stream rejoins (catch-up)
     s_run[k] = 0;                    // instrumentation: the miss run on this EP ended
     TrySend(pdev);
 }
@@ -403,8 +346,6 @@ void tt_audio_isoincomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
     s_cur.last_ms = HAL_GetTick();
     USBD_LL_FlushEP(pdev, ep_of(k));
     USBD_LL_Transmit(pdev, ep_of(k), k == 0 ? s_tx : s_tx2, s_len[k]);
-    s_missed[k] = 1;                 // the OTHER stream no longer waits on this one (TrySend)
-    TrySend(pdev);                   // if the other EP is already idle, its next packet goes now
 }
 
 // ---- status ---------------------------------------------------------------------------------------
@@ -566,8 +507,6 @@ static void ev_packet(uint32_t fill, uint32_t samples, uint32_t have)
     }
 }
 
-static void ev_lag(uint32_t lag) { if(s_cur.open && lag > s_cur.lag_max) s_cur.lag_max = (uint16_t)lag; }
-uint32_t tt_audio_slips(void)     { return s_slips; }
 void     tt_audio_loop_mark(void) { s_loop_ms = HAL_GetTick(); }
 uint32_t tt_audio_ev_total(void)  { return s_ev_total; }
 uint32_t tt_audio_ev_slots(void)  { return EV_N; }
