@@ -519,3 +519,42 @@ xfmr: [6, 4, 0.1, 10000, -1.5, 1.0]
 # ear-derived make-up for the un-normalised IR + fixed comp makeup — both gone now.
 byp.level: 1.0
 bk.level: 1.00
+
+---
+
+# studio mic-match IR: garrison-20261212T132557.wav (take 1797074757, made from garrison); EQ off
+name: garrison-20261212T132557
+# ⚠ MIN-PHASE (2026-11-27): garrison-match-mp.wav = the same match IR, minimum-phase. The linear-phase original
+# (garrison-match.wav, kept) peaks at 21.3 ms — measured dry→wet delay 21.33 ms on top of the pedal's 3 ms.
+# EQ re-fit vs the mic (take 1795775559, chain on): EQ off = 1.39 dB rms off the mic (classic 2.77); the best
+# fit only reaches 1.08 via a +9 dB 85 Hz shelf chasing a 79/99 Hz room mode → EQ stays OFF.
+ir: garrison-20261212T132557.wav
+ir.norm: 1
+in.on: 1
+eq.on: 1
+comp.on: 1
+out.on: 1
+in.level: 0.75
+eq.lo: [60, -9.0]
+eq.mid: [570, 0.0, 1.0]
+eq.hi: [3050, 0.0]
+# ⚠ COMP RE-TUNED vs the mic 2026-11-27 (take 1795776765): ratio 4 → 2.5 (loudness range 8.1 → 10.4 dB, mic
+# 12.3–12.9 — playing dynamics come through), attack 1 → 5 ms (more pick bite: attack peak over note
+# 10.8 → 11.9 dB, mic ~11). Makeup 16 → 14.5 takes back the +1.4 dB the gentler ratio added (wet peaked −0.2
+# dBFS). Crest (pedal ~24 vs mic ~15 dB) is the air smoothing the mic hears — NOT chased; a limiter would eat the bite.
+comp: [-28, 2.5, 5, 250, 14.5]
+# ⚠ GUITAR VOLUME 2026-11-27: backed off a touch below 3/4 for headroom. At 3/4 the pickup peaked ~−4.6 dBFS
+# and this preset's +4.5 dB put hard strums at 0.0 dBFS (3 clipped samples). Re-check `levels` / `clips` if it moves.
+# Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
+out.level: 0.31
+pga: 0
+# ⚠ byp.level 1.60 → 1.88 (2026-11-30): measured from Studio take 1795778216 (DRY vs WET, K-weighted integrated
+# loudness): engaged was +5.51 dB over bypass, so 1.60 left bypass ~1.4 dB QUIET. Soft playing +6.7, loud +4.7 dB
+# short-term (the comp) -- 1.88 is the integrated middle. ⚠ That take was mid-tuning on 27 Nov and may predate the
+# xfmr; if the A/B still feels off, re-measure from a fresh take (private/docs/debugging/slg110s_balance_2026-11-30/).
+byp.level: 1.88
+bk.level: 1.00
+xfmr.on: 1
+xfmr: [6.0, 4.0, 0.10, 10000, -1.5, 1.00]
+ir.dry: 0.00
+comp.auto: 0
