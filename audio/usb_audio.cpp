@@ -125,9 +125,9 @@ bool usb_audio_ev_line(int i, char* out, int cap)
     {
         uint32_t sg, pg; uint8_t open;
         tt_audio_ev_maxima(&sg, &pg, &open);
-        snprintf(out, cap, "usbev total=%lu shown=%lu open=%u now=%lu ms | worst ever: sofgap=%lu us pushgap=%lu us",
+        snprintf(out, cap, "usbev total=%lu shown=%lu open=%u now=%lu ms slips=%lu | worst ever: sofgap=%lu us pushgap=%lu us",
                  (unsigned long)total, (unsigned long)(total - first), (unsigned)open,
-                 (unsigned long)HAL_GetTick(), (unsigned long)sg, (unsigned long)pg);
+                 (unsigned long)HAL_GetTick(), (unsigned long)tt_audio_slips(), (unsigned long)sg, (unsigned long)pg);
         return true;
     }
     const uint32_t seq = first + (uint32_t)(i - 1);
@@ -136,13 +136,13 @@ bool usb_audio_ev_line(int i, char* out, int cap)
     const uint32_t dt = (seq > first && tt_audio_ev_get(seq - 1, &prev)) ? e.t_ms - prev.t_ms : 0;
     snprintf(out, cap,
              "usbev #%lu t=%lu.%03lus dt=%lu.%03lus %s | ii=%u/%u run=%u/%u sof=%lu(lead %lu)us fn=%u/%u "
-             "push=%lu(lead %lu)us loop=%lums fill=%u>%u>%u p47/49/50=%u/%u/%u un=%u@%ums(%u/%u)",
+             "push=%lu(lead %lu)us loop=%lums fill=%u>%u>%u p47/49/50=%u/%u/%u un=%u@%ums(%u/%u) lag=%u",
              (unsigned long)seq, (unsigned long)(e.t_ms / 1000), (unsigned long)(e.t_ms % 1000),
              (unsigned long)(dt / 1000), (unsigned long)(dt % 1000), EvVerdict(e),
              e.ii[0], e.ii[1], e.run_max[0], e.run_max[1],
              (unsigned long)e.sofgap_us, (unsigned long)e.sofgap_lead_us, e.fn_skips, e.fn_jump_max,
              (unsigned long)e.pushgap_us, (unsigned long)e.pushgap_lead_us, (unsigned long)e.loop_age_ms,
              e.fill0, e.fill_max, e.fill_min, e.p47, e.p49, e.p50,
-             e.un, e.un_at_ms, e.un_pkt, e.un_have);
+             e.un, e.un_at_ms, e.un_pkt, e.un_have, e.lag_max);
     return true;
 }
