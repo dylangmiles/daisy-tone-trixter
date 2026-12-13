@@ -61,6 +61,11 @@ void     usb_audio_diag(char* out, int cap);
 // packet-size histogram + fill range; the histogram/range reset on each call). Line prefix "usbstat ".
 void     usb_audio_stat(char* out, int cap);
 
+// USB episode instrumentation (2026-12-13): `usbev` prints line 0 (header) then each retained episode.
+void     usb_audio_loop_mark(void);                  // main loop, once per pass
+bool     usb_audio_ev_line(int i, char* out, int cap);
+void     usb_audio_ev_clear(void);
+
 // ---- REAMP OUT spike (host -> pedal iso-OUT; 2026-11-12) -------------------------------------------
 // App side of the OUT stream (defined in usbd_audio_in.c). The audio callback loops received audio to
 // the jack to prove the OUT endpoint drains; later this feeds the chain input (bit-exact reamp).

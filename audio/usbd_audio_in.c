@@ -13,7 +13,9 @@
 #include "usbd_core.h"
 #include "usbd_ctlreq.h"
 #include "stm32h7xx.h"      // __DMB
+#include "stm32h7xx_hal.h"  // HAL_GetTick, PCD handle (episode instrumentation)
 #include <math.h>
+#include <string.h>
 
 // ---- lock-free SPSC ring (producer = audio callback; consumer = OTG IN interrupt) -----------------
 // int32 words, 24-bit-scaled samples. ⚠ Capacity is RING_WORDS / AUDIO_RING_CH FRAMES, so the 5ch
@@ -71,6 +73,15 @@ static inline int16_t to16_dither(int32_t v)
     return (int16_t)x;
 }
 
+static void ev_packet(uint32_t fill, uint32_t samples, uint32_t have);   // episode instrumentation (below)
+static void ev_push(void);
+static void ev_open(uint8_t cause);
+static void ev_sof(USBD_HandleTypeDef *pdev);
+static void ev_init_clock(void);
+static uint32_t s_run[2];
+static uint32_t s_last_sof_cyc, s_last_push_cyc, s_last_fn;
+static tt_usb_ev_t s_cur;
+
 // ---- frame-pair assembly + transmit (OTG interrupt) -----------------------------------------------
 static void BuildAndSend(USBD_HandleTypeDef *pdev)
 {
@@ -117,6 +128,7 @@ static void BuildAndSend(USBD_HandleTypeDef *pdev)
     const uint32_t avail = (wr - s_rd) / AUDIO_RING_CH;
     const uint32_t have  = (samples <= avail) ? samples : avail;
     if(have < samples) s_underruns++;
+    ev_packet(fill, samples, have);
 
     uint8_t *d1 = s_tx, *d2 = s_tx2;
     uint32_t rd = s_rd;
@@ -164,6 +176,7 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
                     const float *chb_dry, const float *chb_wet, uint32_t n)
 {
     if(!s_streaming) return;
+    ev_push();
     const uint32_t wr   = s_wr;
     const uint32_t fill = wr - s_rd;
     if((RING_WORDS - fill) < (n * AUDIO_RING_CH)) { s_overruns++; return; }   // would overflow -> drop
@@ -185,6 +198,7 @@ void tt_audio_init(void)
 {
     s_alt = 0; s_alt2 = 0; s_streaming = 0; s_wr = s_rd = 0; s_favg = 0;
     s_on[0] = s_on[1] = 0; s_busy[0] = s_busy[1] = 0;
+    ev_init_clock();
 }
 
 static uint8_t ep_of(int k) { return k == 0 ? AUDIO_IN_EP : AUDIO_IN2_EP; }
@@ -218,6 +232,8 @@ static void OpenOne(USBD_HandleTypeDef *pdev, int k)
     {
         s_wr = s_rd = 0;
         s_favg = 0;                  // fresh fill filter each time recording (re)starts
+        s_last_sof_cyc = s_last_push_cyc = 0;   // instrumentation: no bogus gap across a stream restart
+        s_last_fn = 0xFFFFFFFFU;
     }
     s_on[k] = 1;
     s_streaming = 1;
@@ -313,6 +329,7 @@ void tt_audio_datain(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     const int k = (epnum == (AUDIO_IN_EP & 0x0FU)) ? 0 : 1;
     s_busy[k] = 0;
+    s_run[k] = 0;                    // instrumentation: the miss run on this EP ended
     TrySend(pdev);
 }
 
@@ -323,6 +340,10 @@ void tt_audio_isoincomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
     const int k = (epnum == (AUDIO_IN_EP & 0x0FU)) ? 0 : 1;
     if(!s_on[k]) return;
     s_isoincomp++;
+    ev_open(1);                                  // instrumentation
+    s_cur.ii[k]++;
+    if(++s_run[k] > s_cur.run_max[k]) s_cur.run_max[k] = s_run[k];
+    s_cur.last_ms = HAL_GetTick();
     USBD_LL_FlushEP(pdev, ep_of(k));
     USBD_LL_Transmit(pdev, ep_of(k), k == 0 ? s_tx : s_tx2, s_len[k]);
 }
@@ -335,7 +356,7 @@ uint32_t tt_audio_overruns(void)   { return s_overruns; }
 uint32_t tt_audio_isoincomp(void)  { return s_isoincomp; }
 uint32_t tt_audio_recenter(void)   { return s_recenter; }
 uint32_t tt_audio_sof_count(void)  { return s_sof; }
-void     tt_audio_sof(void)        { if(s_streaming) s_sof++; }   // called from the composite SOF cb
+void     tt_audio_sof(USBD_HandleTypeDef *pdev) { if(s_streaming) { s_sof++; ev_sof(pdev); } }   // composite SOF cb
 
 // Snapshot + reset the per-interval telemetry (packet histogram, fill range). For the USB-health panel.
 void tt_audio_hist_take(uint32_t out[4])
@@ -351,6 +372,158 @@ void tt_audio_fill_range_take(uint32_t *mn, uint32_t *mx)
     s_fmax = 0;
 }
 uint32_t tt_audio_ring_fill(void)  { return (s_wr - s_rd) / AUDIO_RING_CH; }
+
+// ======================================================================================================
+// ---- USB EPISODE INSTRUMENTATION (2026-12-13) -------------------------------------------------------
+// Studio live-monitor stutter: every 1–6 min the host misses 15–27 iso-IN packets in a burst, the ring
+// backs up 700–1000 frames, drains with p50/p49, then hits fmin=0 (+1 underrun). Episode gaps are integer
+// multiples of ~65.5 s. This records each episode so the CAUSE can be split:
+//   * SOF gaps stay ~1000 us + push gaps ~1333 us while packets are missed  -> the HOST skipped polls.
+//   * long SOF gap (frame number jumps) AND long push gap                    -> pedal IRQs globally masked.
+//   * long SOF gap, normal push gap                                         -> host stopped SOFs / OTG ISR stuck.
+//   * long push gap only                                                    -> audio callback (producer) stalled.
+// Timing uses the DWT cycle counter (µs) + HAL_GetTick (ms, for the period analysis). `usbev` prints.
+// Episode opens on the first iso-incomplete OR underrun and closes EV_CLOSE_MS after the last one.
+#define EV_N         16U
+#define EV_CLOSE_MS  1500U
+#define EV_BUCKET_MS 100U
+static tt_usb_ev_t        s_ev[EV_N];
+static volatile uint32_t  s_ev_total  = 0;        // episodes closed since boot / clear
+static tt_usb_ev_t        s_cur;                  // the open episode (valid when s_cur.open)
+static volatile uint32_t  s_loop_ms   = 0;        // main loop's last pass (HAL tick)
+static uint32_t           s_cyc_per_us = 400;
+static uint32_t           s_last_sof_cyc = 0, s_last_push_cyc = 0, s_last_fn = 0xFFFFFFFFU;
+static uint32_t           s_run[2]    = {0, 0};   // current consecutive-miss run per EP
+// "Recent" maxima over two rolling 100 ms buckets, so the gap that LED INTO an episode is captured too.
+static uint32_t           s_sofgap_b[2] = {0, 0}, s_pushgap_b[2] = {0, 0}, s_bucket_ms = 0;
+static uint32_t           s_sofgap_all = 0, s_pushgap_all = 0;   // since boot / clear (any time)
+
+static inline uint32_t cyc_now(void) { return DWT->CYCCNT; }
+
+static void ev_init_clock(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->LAR = 0xC5ACCE55U;                       // unlock (M7); harmless if not required
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    s_cyc_per_us = SystemCoreClock / 1000000U;
+    if(s_cyc_per_us == 0) s_cyc_per_us = 1;
+}
+
+static void ev_bucket_roll(uint32_t now_ms)
+{
+    if((uint32_t)(now_ms - s_bucket_ms) >= EV_BUCKET_MS)
+    {
+        s_bucket_ms = now_ms;
+        s_sofgap_b[1] = s_sofgap_b[0];  s_sofgap_b[0] = 0;
+        s_pushgap_b[1] = s_pushgap_b[0]; s_pushgap_b[0] = 0;
+    }
+}
+
+static void ev_open(uint8_t cause)
+{
+    if(s_cur.open) return;
+    const uint32_t now = HAL_GetTick();
+    memset(&s_cur, 0, sizeof(s_cur));
+    s_cur.open        = 1;
+    s_cur.cause       = cause;
+    s_cur.t_ms        = now;
+    s_cur.last_ms     = now;
+    s_cur.loop_age_ms = now - s_loop_ms;
+    s_cur.fill0       = (s_wr - s_rd) / AUDIO_RING_CH;
+    s_cur.fill_max    = s_cur.fill0;
+    s_cur.fill_min    = s_cur.fill0;
+    // lead-in: worst gaps in the last 100–200 ms
+    s_cur.sofgap_lead_us  = s_sofgap_b[0] > s_sofgap_b[1] ? s_sofgap_b[0] : s_sofgap_b[1];
+    s_cur.pushgap_lead_us = s_pushgap_b[0] > s_pushgap_b[1] ? s_pushgap_b[0] : s_pushgap_b[1];
+}
+
+static void ev_close(void)
+{
+    s_ev[s_ev_total % EV_N] = s_cur;
+    s_ev[s_ev_total % EV_N].open = 0;
+    s_ev_total++;
+    s_cur.open = 0;
+}
+
+static void ev_sof(USBD_HandleTypeDef *pdev)
+{
+    const uint32_t c = cyc_now();
+    const uint32_t now = HAL_GetTick();
+    PCD_HandleTypeDef *hpcd = (PCD_HandleTypeDef *)pdev->pData;
+    const uint32_t fn = hpcd ? ((USB_OTG_DeviceTypeDef *)((uint32_t)hpcd->Instance + USB_OTG_DEVICE_BASE))->DSTS >> 8 & 0x3FFFU : 0;
+    // ⚠ The class SOF callback fires TWICE per 1 ms frame here (sof ≈ 2×fr in usbstat, long-standing). The
+    // duplicate has the same frame number: ignore it, so gaps are frame-to-frame and only a real forward
+    // jump (d > 1) counts as a frame skip.
+    if(s_last_fn != 0xFFFFFFFFU && fn == s_last_fn) return;
+    const uint32_t gap = (c - s_last_sof_cyc) / s_cyc_per_us;
+    if(s_last_sof_cyc != 0)
+    {
+        ev_bucket_roll(now);
+        if(gap > s_sofgap_b[0]) s_sofgap_b[0] = gap;
+        if(gap > s_sofgap_all)  s_sofgap_all = gap;
+        if(s_cur.open)
+        {
+            if(gap > s_cur.sofgap_us) s_cur.sofgap_us = gap;
+            if(s_last_fn != 0xFFFFFFFFU)
+            {
+                const uint32_t d = (fn - s_last_fn) & 0x3FFFU;
+                if(d > 1U) { s_cur.fn_skips++; if(d > s_cur.fn_jump_max) s_cur.fn_jump_max = d; }
+            }
+        }
+    }
+    s_last_sof_cyc = c;
+    s_last_fn = fn;
+    if(s_cur.open && (uint32_t)(now - s_cur.last_ms) > EV_CLOSE_MS) ev_close();
+}
+
+static void ev_push(void)
+{
+    const uint32_t c = cyc_now();
+    if(s_last_push_cyc != 0)
+    {
+        const uint32_t gap = (c - s_last_push_cyc) / s_cyc_per_us;
+        if(gap > s_pushgap_b[0]) s_pushgap_b[0] = gap;
+        if(gap > s_pushgap_all)  s_pushgap_all = gap;
+        if(s_cur.open && gap > s_cur.pushgap_us) s_cur.pushgap_us = gap;
+    }
+    s_last_push_cyc = c;
+}
+
+// From BuildAndSend: fill + packet size + underrun for the open episode.
+static void ev_packet(uint32_t fill, uint32_t samples, uint32_t have)
+{
+    if(have < samples) ev_open(2);
+    if(!s_cur.open) return;
+    if(fill > s_cur.fill_max) s_cur.fill_max = fill;
+    if(fill < s_cur.fill_min) s_cur.fill_min = fill;
+    if(samples == 49U) s_cur.p49++;
+    else if(samples >= 50U) s_cur.p50++;
+    else if(samples == 47U) s_cur.p47++;
+    if(have < samples)
+    {
+        if(s_cur.un == 0) { s_cur.un_at_ms = HAL_GetTick() - s_cur.t_ms; s_cur.un_pkt = samples; s_cur.un_have = have; }
+        s_cur.un++;
+        s_cur.last_ms = HAL_GetTick();
+    }
+}
+
+void     tt_audio_loop_mark(void) { s_loop_ms = HAL_GetTick(); }
+uint32_t tt_audio_ev_total(void)  { return s_ev_total; }
+uint32_t tt_audio_ev_slots(void)  { return EV_N; }
+int      tt_audio_ev_get(uint32_t seq, tt_usb_ev_t *out)
+{
+    if(seq >= s_ev_total || s_ev_total - seq > EV_N) return 0;
+    *out = s_ev[seq % EV_N];
+    return 1;
+}
+void tt_audio_ev_maxima(uint32_t *sofgap_us, uint32_t *pushgap_us, uint8_t *open)
+{
+    *sofgap_us = s_sofgap_all; *pushgap_us = s_pushgap_all; *open = s_cur.open;
+}
+void tt_audio_ev_clear(void)
+{
+    s_ev_total = 0; s_sofgap_all = 0; s_pushgap_all = 0;
+}
 
 // ======================================================================================================
 // ---- REAMP OUT: host -> pedal iso-OUT stream (spike, 2026-11-12) --------------------------------------
