@@ -14,35 +14,29 @@ extern "C" {
 #endif
 
 // ---- geometry -------------------------------------------------------------------------------------
-// ⚠ AUDIO_BITS: bring composite up at 16 (one new variable at a time), flip to 24 once it enumerates.
-// The ring stores 24-bit precision regardless; only the wire packing + descriptor change with this.
-#define AUDIO_BITS          24U
-#define AUDIO_SUBFRAME      (AUDIO_BITS / 8U)         // bytes/sample on the wire: 2 or 3
-// ⚠ SPLIT-STREAM CAPTURE (2026-12-10, builder). USB audio fixes bit depth per STREAM, so the capture is TWO
-// iso-IN streams fed from ONE 5-ch ring, built together each frame (always sample-aligned):
-//   stream 1 (IF3, EP 0x83) 24-bit: CH A DRY · CH B DRY        -- the raw material (reamp / mic-match / IR)
-//   stream 2 (IF5, EP 0x84) 16-bit TPDF-dithered: MAIN · CH A WET · CH B WET  -- processed, compressed, and
-//                                                   the pedal's analog floor (~-90 dBFS) sits above 16-bit's -96
-// MAIN (with backing + looper) is back. History: 5ch 24-bit (188 words of FIFO) -> 4ch, MAIN dropped
-// (2026-12-09, to fit the stereo reamp OUT) -> this: 2x300 B = 150 words, the same as the 4ch it replaces.
+// ⚠ ONE iso-IN STREAM, 5 ch, 16-bit TPDF-dithered (2026-12-14, builder). Was SPLIT into two iso-IN streams
+// (24-bit dries on EP 0x83 + 16-bit MAIN/wets on EP 0x84, 2026-12-10 → 5610c62) — and from that morning macOS
+// usbaudiod began RESTARTING the whole device on USB frame-counter 2^16 wraps (multiples of 65.536 s): a ZLP on
+// one input stream + `transaction status error 0xe00002be` on the other → requestConfigurationChange →
+// coreaudiod stop/start = ~130 ms with NO input (the studio live-monitor "crackly fade-out + drop-out").
+// One stream never did it, so: back to one stream, one bit depth. 16-bit everywhere — the pedal's analog floor
+// (~-90 dBFS) sits above 16-bit's -96 and TPDF dither keeps tails smooth. ⚠ DO NOT re-split into 2 iso-IN
+// streams on macOS. A 24-bit measuring capture is planned as its own USB MODE (5 ch 24-bit, no reamp OUT).
+// Wire = ring order (the studio indexes it): [A DRY, B DRY, MAIN, A WET, B WET].
+#define AUDIO_BITS          16U
+#define AUDIO_SUBFRAME      (AUDIO_BITS / 8U)         // bytes/sample on the wire
 #define AUDIO_RING_CH       5U                        // ring frame: [A DRY, B DRY, MAIN, A WET, B WET]
-#define AUDIO_CH1           2U                        // stream 1: 24-bit dries
-#define AUDIO_CH2           3U                        // stream 2: 16-bit MAIN + wets
-#define AUDIO_BITS2         16U
-#define AUDIO_SUBFRAME2     (AUDIO_BITS2 / 8U)
+#define AUDIO_CHANNELS      AUDIO_RING_CH             // all of it on the one stream
 #define AUDIO_FREQ          48000U
 #define AUDIO_NOM_SAMPLES   48U                       // samples/frame nominal (async nudges ±1)
 #define AUDIO_MAX_SAMPLES   50U
-#define AUDIO_MAX_PACKET    (AUDIO_MAX_SAMPLES * AUDIO_CH1 * AUDIO_SUBFRAME)    // 50*2*3 = 300
-#define AUDIO_MAX_PACKET2   (AUDIO_MAX_SAMPLES * AUDIO_CH2 * AUDIO_SUBFRAME2)   // 50*3*2 = 300
+#define AUDIO_MAX_PACKET    (AUDIO_MAX_SAMPLES * AUDIO_CHANNELS * AUDIO_SUBFRAME)   // 50*5*2 = 500
 
 // ⚠ Endpoint + interface numbers in the COMPOSITE layout. CDC owns 0x81/0x01/0x82 and interfaces 0/1
 // (so libDaisy's CDC/logger/UsbRx keep working unchanged); audio takes EP 0x83 and interfaces 2/3.
 #define AUDIO_IN_EP         0x83U
-#define AUDIO_IN2_EP        0x84U   // stream 2 (16-bit MAIN + wets)
 #define AUDIO_AC_INTERFACE  2U
 #define AUDIO_AS_INTERFACE  3U
-#define AUDIO_AS_IN2_INTERFACE 5U   // after the reamp OUT (IF4) so existing numbers don't move
 
 // ---- UAC2 entity IDs (clock-source port, 2026-11-10) ----------------------------------------------
 // macOS does smooth async sample-rate conversion only when the device declares a UAC2 Clock Source
@@ -50,8 +44,6 @@ extern "C" {
 #define AUDIO_IT_ID         0x01U   // Input Terminal (microphone)
 #define AUDIO_OT_ID         0x02U   // Output Terminal (USB streaming)
 #define AUDIO_CLOCK_ID      0x03U   // Clock Source entity
-#define AUDIO_IT2_ID        0x06U   // Input Terminal for stream 2
-#define AUDIO_OT2_ID        0x07U   // Output Terminal (USB streaming) for stream 2
 
 // ---- REAMP OUT spike (host -> pedal iso-OUT, 2026-11-12) -------------------------------------------
 // A second AudioStreaming interface (IF4) + iso-OUT endpoint carries a mono stream from the host INTO
@@ -64,7 +56,9 @@ extern "C" {
 #define REAMP_IT_ID           0x04U    // Input Terminal: USB streaming (OUT audio enters here)
 #define REAMP_OT_ID           0x05U    // Output Terminal: to the pedal (jack / chain input)
 #define REAMP_CHANNELS        2U       // STEREO reamp (2026-12-09): L = CH A source (guitar DRY), R = CH B (mic)
-#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * AUDIO_SUBFRAME)  // 50*2*3 = 300
+#define REAMP_BITS            24U      // the reamp OUT stays 24-bit (bit-exact DRY replay) — its own format
+#define REAMP_SUBFRAME        (REAMP_BITS / 8U)
+#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * REAMP_SUBFRAME)  // 50*2*3 = 300
 
 // ---- ops the composite class calls ----------------------------------------------------------------
 void    tt_audio_init(void);                                    // reset static state (composite Init)
@@ -92,7 +86,7 @@ typedef struct {
     uint32_t pushgap_us;      // longest audio-callback push interval inside (nominal 1333)
     uint32_t pushgap_lead_us; // ...and in the 100-200 ms before
     uint32_t loop_age_ms;     // ms since the main loop's last pass when it opened
-    uint16_t ii[2];           // iso-IN misses per EP (stream 1 dries / stream 2 main+wets)
+    uint16_t ii[2];           // iso-IN misses ([0] = EP 0x83; [1] unused since the single stream)
     uint16_t run_max[2];      // longest consecutive-miss run per EP
     uint16_t fn_skips;        // SOFs whose frame number did not advance by exactly 1
     uint16_t fn_jump_max;     // biggest frame-number jump

@@ -3,14 +3,17 @@
 // Record path (one-way: pedal -> Mac). A 5-channel UAC2 recording device (the "studio / recording"
 // multichannel mode — see [[project_usb_audio_routing_convention]]):
 //
-//     USB ch 1  =  MAIN   (the full mix out to the jack: processed guitar + looper + backing) — MONO
-//     USB ch 2  =  CH A DRY  (raw piezo, pre-DSP)
-//     USB ch 3  =  CH A WET  (processed guitar only: IR + EQ + comp + out, no looper/backing)
-//     USB ch 4  =  CH B DRY  (raw CH B input = AIN2: mic / hi-Z instrument / stomp box)
-//     USB ch 5  =  CH B WET  (processed CH B — ⚠ PLACEHOLDER = dry until the CH B DSP chain lands)
+//     USB ch 1  =  CH A DRY  (raw piezo, pre-DSP)
+//     USB ch 2  =  CH B DRY  (raw CH B input = AIN2: mic / hi-Z instrument / stomp box)
+//     USB ch 3  =  MAIN      (the full mix out to the jack: processed guitar + looper + backing) — MONO
+//     USB ch 4  =  CH A WET  (processed guitar only: IR + EQ + comp + out, no looper/backing)
+//     USB ch 5  =  CH B WET  (CH B after its chain)
 //
-// ⚠ MAIN is now MONO (was ch1/2 duplicated): collapsing it freed the FIFO/channel room for CH B d/w
-// at 24-bit (the FS core can't carry 6 ch × 24-bit). The host sees a 5-in device, no driver.
+// ⚠ ONE iso-IN stream, ALL 16-bit TPDF-dithered (2026-12-14). A two-stream split (24-bit dries + 16-bit rest,
+// 2026-12-10) made macOS usbaudiod restart the device at USB frame 2^16 wraps — see tt_audio_stream.h.
+// ⚠ PLANNED USB MODES (builder 2026-12-14): STUDIO = this (5 ch 16-bit + stereo reamp OUT + CDC);
+// RECORDING / MEASURE = 5 ch 24-bit, no reamp OUT (the noise-floor capture needs 24-bit dries);
+// STREAMING = stereo MAIN only. Each its own descriptor, picked at boot with a replug (drive-mode pattern).
 // ⚠ FUTURE: a 2nd USB mode — plain 2-ch STEREO "streaming" (phones etc., likely no CDC/reamp) — is a
 // separate descriptor selected at boot with a USB replug (drive-mode pattern); not built yet.
 //
