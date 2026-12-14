@@ -15,7 +15,7 @@
 #include "usbd_core.h"
 #include "usbd_cdc.h"       // extern USBD_ClassTypeDef USBD_CDC (ST's CDC class vtable)
 
-#define TT_COMPOSITE_CFG_SIZ  277U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
+#define TT_COMPOSITE_CFG_SIZ  284U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 62 incl. feedback EP)
                                        // (stream 2 / IF5 removed 2026-12-14 — see tt_audio_stream.h)
 
 // ---- the composite configuration descriptor -------------------------------------------------------
@@ -88,21 +88,29 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 
-    // ================= REAMP OUT AudioStreaming (IF4, host -> pedal, ADAPTIVE) =================
+    // ================= REAMP OUT AudioStreaming (IF4, host -> pedal, ASYNC + explicit feedback) =================
+    // ⚠ Was ADAPTIVE with no feedback (to 2026-12-14) while the clock source above says the pedal runs on its OWN
+    // fixed clock. The host then sent a fixed 48/frame at the USB clock while pacing the writer by the pedal clock
+    // (learned from the async IN), so its read pointer crept into the writer and macOS sent ZEROS in waves = the
+    // reamp crackle (A/B 2026-12-14: firmware-independent, worse with smaller host buffers). ASYNC + feedback makes
+    // the host send at the pedal's real rate.
     // ---- IF4: AudioStreaming alt 0 (idle) (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF4: AudioStreaming alt 1 (9) ----
-    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x02, 0x01, 0x02, 0x20, 0x00,   // 2 EPs: data + feedback
     // AS general (16): terminal link = IT id4, PCM, stereo
     0x10, 0x24, 0x01, REAMP_IT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00, 0x00,
     // Format type I (6): the reamp OUT keeps its own 24-bit format
     0x06, 0x24, 0x02, 0x01, REAMP_SUBFRAME, REAMP_BITS,
-    // Std iso OUT endpoint (7): 0x03, iso + ADAPTIVE (0x09, no feedback), bInterval 1
-    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x09,
+    // Std iso OUT endpoint (7): 0x03, iso + ASYNC (0x05), bInterval 1
+    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x05,
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    // Std iso IN FEEDBACK endpoint (7): 0x84, iso + no sync + FEEDBACK usage (0x11), 3 bytes, every frame
+    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_FB_EP, 0x11,
+    LOBYTE(REAMP_FB_SIZE), HIBYTE(REAMP_FB_SIZE), 0x01,
 };
 // The byte count is hand-kept (wTotalLength); a mismatch makes the host reject the whole device. Fail the build instead.
 _Static_assert(sizeof(s_cfg) == TT_COMPOSITE_CFG_SIZ, "TT_COMPOSITE_CFG_SIZ != config descriptor size");
@@ -148,6 +156,7 @@ static uint8_t Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
 static uint8_t DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     if(epnum == (AUDIO_IN_EP & 0x0FU)) { tt_audio_datain(pdev, epnum); return USBD_OK; }
+    if(epnum == (REAMP_FB_EP & 0x0FU)) { tt_reamp_fb_datain(pdev);     return USBD_OK; }
     return USBD_CDC.DataIn(pdev, epnum);       // CDC data IN (0x81) / cmd IN (0x82)
 }
 
@@ -176,7 +185,9 @@ static uint8_t SOF(USBD_HandleTypeDef *pdev)
 
 static uint8_t IsoINIncomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    tt_audio_isoincomplete(pdev, epnum);   // per-EP: re-sends that stream's missed packet
+    // ⚠ Route by endpoint: tt_audio_isoincomplete ignores epnum and would treat a missed FEEDBACK packet as audio.
+    if((epnum & 0x0FU) == (REAMP_FB_EP & 0x0FU)) tt_reamp_fb_isoincomplete(pdev);
+    else                                         tt_audio_isoincomplete(pdev, epnum);
     return USBD_OK;
 }
 
