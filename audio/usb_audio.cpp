@@ -38,13 +38,16 @@ extern "C" PCD_HandleTypeDef       hpcd_USB_OTG_FS;
 // ⚠ SINGLE STREAM AGAIN (2026-12-14, 2 iso-IN streams made macOS restart the device — tt_audio_stream.h):
 // 5ch×16bit ≤ 500 B = 125 words; Tx4 is gone and Tx3 takes all 150:
 //   Rx 0x6A(106)  Tx0 0x20(32)  Tx1 0x18(24)  Tx2 0x08(8)  Tx3 0x96(150) = 320 ≤ 320
+// ⚠ 5ch × 24-BIT IN + 16-BIT REAMP (2026-12-14): audio 750 B = 188 words (0xBC); reamp-OUT 200 B -> Rx 84 w
+// (ST guide ≈ 13 + 51 + 7 ≈ 71, +13 margin); EP0 Tx to its 16-word minimum (one 64 B control packet):
+//   Rx 0x54(84)  Tx0 0x10(16)  Tx1 0x18(24)  Tx2 0x08(8)  Tx3 0xBC(188) = 320 ≤ 320
 static void RecarveFifo(void)
 {
-    HAL_PCDEx_SetRxFiFo(&hpcd_USB_OTG_FS, 0x6A);      // shared OUT: stereo reamp-OUT (300 B) + EP0 + CDC data
-    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 0, 0x20);   // EP0 control
+    HAL_PCDEx_SetRxFiFo(&hpcd_USB_OTG_FS, 0x54);      // shared OUT: stereo 16-bit reamp-OUT (200 B) + EP0 + CDC data
+    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 0, 0x10);   // EP0 control (16 w = 64 B, the minimum)
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 1, 0x18);   // EP1 IN  = CDC data   (0x81)
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 2, 0x08);   // EP2 IN  = CDC cmd    (0x82), tiny notifications
-    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0x96);   // EP3 IN  = audio (0x83), 5ch×16bit ≤ 500 B (125 w) + slack
+    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0xBC);   // EP3 IN  = audio (0x83), 5ch×24bit ≤ 750 B (188 w)
 }
 
 bool usb_audio_start(void)

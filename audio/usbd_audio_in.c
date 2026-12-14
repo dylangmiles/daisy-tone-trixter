@@ -55,19 +55,6 @@ static uint8_t  s_tx[AUDIO_MAX_PACKET]   __attribute__((aligned(4), section(".sd
 static volatile uint8_t  s_on[2]   = {0, 0};   // EP open (its interface at alt 1)
 static volatile uint8_t  s_busy[2] = {0, 0};   // a packet is armed on that EP
 static uint32_t          s_len[2]  = {0, 0};   // armed packet length (bytes), for a re-send
-static uint32_t          s_dither  = 0x1234567U; // LCG state for the TPDF dither (OTG interrupt only)
-
-static inline uint32_t lcg(void) { s_dither = s_dither * 1664525U + 1013904223U; return s_dither; }
-// 24-bit -> 16-bit with TPDF dither (±1 LSB16 triangular): the quantisation error becomes a steady hiss far
-// below the pedal's analog floor instead of signal-correlated grain on reverb tails / fades.
-static inline int16_t to16_dither(int32_t v)
-{
-    const int32_t d = (int32_t)(lcg() >> 24) + (int32_t)(lcg() >> 24) - 255;   // [-255, 255] in 24-bit LSBs
-    int32_t x = (v + d + 128) >> 8;
-    if(x > 32767) x = 32767; else if(x < -32768) x = -32768;
-    return (int16_t)x;
-}
-
 static void ev_packet(uint32_t fill, uint32_t samples, uint32_t have);   // episode instrumentation (below)
 static void ev_push(void);
 static void ev_open(uint8_t cause);
@@ -132,10 +119,10 @@ static void BuildAndSend(USBD_HandleTypeDef *pdev)
         int32_t v[AUDIO_RING_CH] = {0, 0, 0, 0, 0};          // pad on underrun
         if(f < have)
             for(uint32_t c = 0; c < AUDIO_RING_CH; c++) v[c] = s_ring[rd++ & RING_MASK];
-        for(uint32_t c = 0; c < AUDIO_CHANNELS; c++)         // A DRY, B DRY, MAIN, A WET, B WET — 16-bit dithered
+        for(uint32_t c = 0; c < AUDIO_CHANNELS; c++)         // A DRY, B DRY, MAIN, A WET, B WET — 24-bit LE
         {
-            const int16_t q = to16_dither(v[c]);
-            *d++ = (uint8_t)(q); *d++ = (uint8_t)((uint16_t)q >> 8);
+            const uint32_t q = (uint32_t)v[c];
+            *d++ = (uint8_t)(q); *d++ = (uint8_t)(q >> 8); *d++ = (uint8_t)(q >> 16);
         }
     }
     s_rd = rd;

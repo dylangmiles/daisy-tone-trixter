@@ -19,18 +19,19 @@ extern "C" {
 // usbaudiod began RESTARTING the whole device on USB frame-counter 2^16 wraps (multiples of 65.536 s): a ZLP on
 // one input stream + `transaction status error 0xe00002be` on the other → requestConfigurationChange →
 // coreaudiod stop/start = ~130 ms with NO input (the studio live-monitor "crackly fade-out + drop-out").
-// One stream never did it, so: back to one stream, one bit depth. 16-bit everywhere — the pedal's analog floor
-// (~-90 dBFS) sits above 16-bit's -96 and TPDF dither keeps tails smooth. ⚠ DO NOT re-split into 2 iso-IN
-// streams on macOS. A 24-bit measuring capture is planned as its own USB MODE (5 ch 24-bit, no reamp OUT).
+// One stream never did it, so: back to one stream. ⚠ DO NOT re-split into 2 iso-IN streams on macOS.
+// ⚠ 24-bit ON ALL 5 since 2026-12-14 (was 16-bit dithered 12-13..12-14): the 750 B packet fits the FS FIFO
+// because the reamp OUT went 16-bit (200 B) and EP0 to its 16-word minimum — see usb_audio.cpp RecarveFifo.
+// One input + one output format is fine on macOS (the restarts were TWO INPUT streams). Noise floor measurable.
 // Wire = ring order (the studio indexes it): [A DRY, B DRY, MAIN, A WET, B WET].
-#define AUDIO_BITS          16U
+#define AUDIO_BITS          24U
 #define AUDIO_SUBFRAME      (AUDIO_BITS / 8U)         // bytes/sample on the wire
 #define AUDIO_RING_CH       5U                        // ring frame: [A DRY, B DRY, MAIN, A WET, B WET]
 #define AUDIO_CHANNELS      AUDIO_RING_CH             // all of it on the one stream
 #define AUDIO_FREQ          48000U
 #define AUDIO_NOM_SAMPLES   48U                       // samples/frame nominal (async nudges ±1)
 #define AUDIO_MAX_SAMPLES   50U
-#define AUDIO_MAX_PACKET    (AUDIO_MAX_SAMPLES * AUDIO_CHANNELS * AUDIO_SUBFRAME)   // 50*5*2 = 500
+#define AUDIO_MAX_PACKET    (AUDIO_MAX_SAMPLES * AUDIO_CHANNELS * AUDIO_SUBFRAME)   // 50*5*3 = 750 (≤ 1023 FS iso cap)
 
 // ⚠ Endpoint + interface numbers in the COMPOSITE layout. CDC owns 0x81/0x01/0x82 and interfaces 0/1
 // (so libDaisy's CDC/logger/UsbRx keep working unchanged); audio takes EP 0x83 and interfaces 2/3.
@@ -56,9 +57,9 @@ extern "C" {
 #define REAMP_IT_ID           0x04U    // Input Terminal: USB streaming (OUT audio enters here)
 #define REAMP_OT_ID           0x05U    // Output Terminal: to the pedal (jack / chain input)
 #define REAMP_CHANNELS        2U       // STEREO reamp (2026-12-09): L = CH A source (guitar DRY), R = CH B (mic)
-#define REAMP_BITS            24U      // the reamp OUT stays 24-bit (bit-exact DRY replay) — its own format
+#define REAMP_BITS            16U      // 16-bit since 2026-12-14 (was 24) so the 5-ch IN fits at 24-bit (FIFO); ~96 dB
 #define REAMP_SUBFRAME        (REAMP_BITS / 8U)
-#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * REAMP_SUBFRAME)  // 50*2*3 = 300
+#define REAMP_MAX_PACKET      (AUDIO_MAX_SAMPLES * REAMP_CHANNELS * REAMP_SUBFRAME)  // 50*2*2 = 200
 
 // ---- ops the composite class calls ----------------------------------------------------------------
 void    tt_audio_init(void);                                    // reset static state (composite Init)

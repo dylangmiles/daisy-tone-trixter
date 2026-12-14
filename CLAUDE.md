@@ -372,6 +372,11 @@ non-blocking `fsend`/`irtaps` pump (double-buffered `CDC_Transmit_FS`, bounded w
 for quick A/B (keeps the IR loaded; via `dsp_chain_set_ir_enabled`); `irs` reports it as `en=0|1`. ⚠ The 5 s status **heartbeat defaults OFF**
 (2026-11-13) to keep a connected console quiet; `heartbeat on` restores it, `status` prints the state on demand.
 
+⚠ **USB FORMATS (2026-12-14): capture 5 ch × 24-bit (one stream), reamp OUT stereo × 16-bit.** The reamp went
+16-bit so the 750 B capture packet fits the FS FIFO (`usb_audio.cpp` `RecarveFifo`, 320/320 words) — the reamp is
+therefore no longer bit-exact against a 24-bit DRY (~96 dB, far above a DI's floor). Capture at 24-bit makes the
+TAC5242 floor measurable over USB. One input + one output format is fine on macOS; only TWO input streams broke it.
+
 ⚠ **USB REAMP OUT — bit-exact digital reamp, WORKING on hardware (2026-11-12).** The host streams a mono
 signal INTO the pedal over a new UAC2 **iso-OUT endpoint (IF4, EP 0x03)** and it is summed into the
 **chain input**: `chain_in = in[0]*live + reamp*reamp_level` (set with **`reampmix`**: `1 0` normal play,
