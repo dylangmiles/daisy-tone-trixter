@@ -15,7 +15,7 @@
 #include "usbd_core.h"
 #include "usbd_cdc.h"       // extern USBD_ClassTypeDef USBD_CDC (ST's CDC class vtable)
 
-#define TT_COMPOSITE_CFG_SIZ  277U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 62 incl. feedback EP)
+#define TT_COMPOSITE_CFG_SIZ  277U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 55)
                                        // (stream 2 / IF5 removed 2026-12-14 — see tt_audio_stream.h)
 
 // ---- the composite configuration descriptor -------------------------------------------------------
@@ -83,27 +83,26 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     // Format type I (6): subslot = AUDIO_SUBFRAME bytes, resolution = AUDIO_BITS
     0x06, 0x24, 0x02, 0x01, AUDIO_SUBFRAME, AUDIO_BITS,
     // Std iso IN endpoint (7): 0x83, iso + async
-    0x07, USB_DESC_TYPE_ENDPOINT, AUDIO_IN_EP, 0x25,   // iso + async + IMPLICIT FEEDBACK: also paces the reamp OUT
+    0x07, USB_DESC_TYPE_ENDPOINT, AUDIO_IN_EP, 0x25,   // iso + async + IMPLICIT FEEDBACK: its packet sizes also pace the reamp OUT
     LOBYTE(AUDIO_MAX_PACKET), HIBYTE(AUDIO_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 
-    // ================= REAMP OUT AudioStreaming (IF4, host -> pedal, ASYNC + explicit feedback) =================
-    // ⚠ Was ADAPTIVE with no feedback (to 2026-12-14) while the clock source above says the pedal runs on its OWN
-    // fixed clock. The host then sent a fixed 48/frame at the USB clock while pacing the writer by the pedal clock
-    // (learned from the async IN), so its read pointer crept into the writer and macOS sent ZEROS in waves = the
-    // reamp crackle (A/B 2026-12-14: firmware-independent, worse with smaller host buffers). ASYNC + feedback makes
-    // the host send at the pedal's real rate.
+    // ================= REAMP OUT AudioStreaming (IF4, host -> pedal, ASYNC, implicit feedback) =================
+    // ⚠ ASYNC + IMPLICIT FEEDBACK since 2026-12-14 (daisy 3a3e5c6): the host takes the OUT rate from the audio IN
+    // EP 0x83 (attr 0x25) = ONE timebase. ADAPTIVE (before) drifted ~-40 ppm into host-inserted zeros = the reamp
+    // crackle; an EXPLICIT feedback EP failed 3x (second timebase: ~125 gaps/s with input+output in one process)
+    // and was removed — history in 375b5e7 / 3cd56e4.
     // ---- IF4: AudioStreaming alt 0 (idle) (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF4: AudioStreaming alt 1 (9) ----
-    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,   // 1 EP: data (rate from the IN stream, implicit feedback)
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,
     // AS general (16): terminal link = IT id4, PCM, stereo
     0x10, 0x24, 0x01, REAMP_IT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00, 0x00,
     // Format type I (6): the reamp OUT keeps its own 24-bit format
     0x06, 0x24, 0x02, 0x01, REAMP_SUBFRAME, REAMP_BITS,
-    // Std iso OUT endpoint (7): 0x03, iso + ASYNC (0x05), bInterval 1
+    // Std iso OUT endpoint (7): 0x03, iso + ASYNC (0x05), rate from the IN EP (implicit feedback), bInterval 1
     0x07, USB_DESC_TYPE_ENDPOINT, REAMP_OUT_EP, 0x05,
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
@@ -153,7 +152,6 @@ static uint8_t Setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
 static uint8_t DataIn(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     if(epnum == (AUDIO_IN_EP & 0x0FU)) { tt_audio_datain(pdev, epnum); return USBD_OK; }
-    if(epnum == (REAMP_FB_EP & 0x0FU)) { tt_reamp_fb_datain(pdev);     return USBD_OK; }
     return USBD_CDC.DataIn(pdev, epnum);       // CDC data IN (0x81) / cmd IN (0x82)
 }
 
@@ -177,15 +175,12 @@ static uint8_t EP0_TxSent(USBD_HandleTypeDef *pdev)
 static uint8_t SOF(USBD_HandleTypeDef *pdev)
 {
     tt_audio_sof(pdev);   // count host frames while streaming (diagnostic: host frame rate vs transmits)
-    tt_reamp_sof(pdev);       // feedback: measure the codec rate against the USB frame clock
     return USBD_CDC.SOF ? USBD_CDC.SOF(pdev) : (uint8_t)USBD_OK;
 }
 
 static uint8_t IsoINIncomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    // ⚠ Route by endpoint: tt_audio_isoincomplete ignores epnum and would treat a missed FEEDBACK packet as audio.
-    if((epnum & 0x0FU) == (REAMP_FB_EP & 0x0FU)) tt_reamp_fb_isoincomplete(pdev);
-    else                                         tt_audio_isoincomplete(pdev, epnum);
+    tt_audio_isoincomplete(pdev, epnum);   // per-EP: re-sends that stream's missed packet
     return USBD_OK;
 }
 

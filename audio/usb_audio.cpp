@@ -44,9 +44,7 @@ static void RecarveFifo(void)
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 0, 0x20);   // EP0 control
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 1, 0x18);   // EP1 IN  = CDC data   (0x81)
     HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 2, 0x08);   // EP2 IN  = CDC cmd    (0x82), tiny notifications
-    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0x80);   // EP3 IN  = audio (0x83), 5ch×16bit ≤ 500 B (125 w)
-    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 4, 0x10);   // EP4 IN  = reamp FEEDBACK (0x84), 3 B; 16 w = the core minimum
-    // total 0x6A+0x20+0x18+0x08+0x80+0x10 = 314 of 320 words
+    HAL_PCDEx_SetTxFiFo(&hpcd_USB_OTG_FS, 3, 0x96);   // EP3 IN  = audio (0x83), 5ch×16bit ≤ 500 B (125 w) + slack
 }
 
 bool usb_audio_start(void)

@@ -1005,7 +1005,6 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     // chain input, post reamp-mix); stream 2 16-bit dithered = MAIN (g_work, final mix incl. backing + looper)
     // · CH A WET (g_usb_wet, snapshot above) · CH B WET (g_wb, its chain output incl. out.level; a `ref` = dry x
     // in.level; `off` = silence). No-op unless the host is recording. Never blocks.
-    tt_reamp_rate_tick((uint32_t)size);   // reamp feedback: codec-rate measurement, every block
     if(usb_rec)
         usb_audio_push(g_work, g_usb_dry, g_usb_wet, g_chb, g_wb, (uint32_t)size);
 
@@ -1092,7 +1091,6 @@ static bool CheckBoard()
 //
 // The standard cure (I2C spec §3.1.16): drive SCL by hand, up to 9 clocks until the slave releases
 // SDA, then a STOP. Harmless on an idle bus (the slaves see a STOP and nothing else).
-extern "C" volatile uint32_t s_fb_reject_raw_dbg;
 static void I2cBusRecover()
 {
     GPIO scl, sda;
@@ -3394,16 +3392,6 @@ static void HandleCommand(const char* line)
         // silent-gap locator: usb = zeros arrived in the packets (host side); out = zeros the engine read
         TtPrintLine("reamp gaps usb=%lu (%lu smp) out=%lu (%lu smp)",
                      (unsigned long)c[10], (unsigned long)c[11], (unsigned long)c[12], (unsigned long)c[13]);
-        // async feedback (EP 0x84): value in samples/frame (10.14), packets sent, missed, the fill it servos on
-        uint32_t fb, fbs, fbi, fbf;
-        tt_reamp_fb_stats(&fb, &fbs, &fbi, &fbf);
-        TtPrintLine("reamp fb=%lu.%05lu smp/frame (%+ld ppm, measured) sent=%lu incomp=%lu rejected=%lu",
-                     (unsigned long)(fb >> 16), (unsigned long)(((uint64_t)(fb & 0xFFFFU) * 100000ULL) >> 16),
-                     (long)(((int64_t)fb - (48LL << 16)) * 1000000LL / (48LL << 16)),
-                     (unsigned long)fbs, (unsigned long)fbi, (unsigned long)fbf);
-        { const uint32_t r = s_fb_reject_raw_dbg;
-          TtPrintLine("reamp fb raw=%lu.%05lu (16.16 0x%08lx)", (unsigned long)(r >> 16),
-                      (unsigned long)(((uint64_t)(r & 0xFFFFU) * 100000ULL) >> 16), (unsigned long)r); }
         return;
     }
     if(strncmp(line, "reampmix", 8) == 0)

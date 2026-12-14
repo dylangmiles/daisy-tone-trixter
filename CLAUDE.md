@@ -382,8 +382,8 @@ the IN stream's own packet sizes — ONE timebase. ⚠ Was ADAPTIVE with no feed
 fixed 48/frame at the USB clock while the codec runs ~−40 ppm slow, and when input + output were open in one process
 (the studio) macOS inserted zeros in waves (~125 runs/s = one per 8 ms block) = the reamp crackle. ⚠ **EXPLICIT
 feedback (EP 0x84) FAILED THREE TIMES** (12-10 servo; 12-14 servo; 12-14 MEASURED rate, correct to the ppm): output-
-only clean, input+output ~125 gaps/s — the separate feedback EP is a second timebase. Code kept under
-`REAMP_EXPLICIT_FB 0` (+ a DWT/DSTS codec-rate measurement). ⚠ 4-byte 16.16 feedback at FS: macOS stops the OUT.
+only clean, input+output ~125 gaps/s — the separate feedback EP is a second timebase. That code (plus a
+DWT/DSTS codec-rate measurement) was REMOVED 2026-12-14 — history in `375b5e7` / `3cd56e4`. ⚠ 4-byte 16.16 feedback at FS: macOS stops the OUT.
 ⚠ The composite SOF hook runs TWICE per USB frame — count frames from OTG `DSTS.FNSOF`, not calls. ⚠ The Audio **IAD
 interface count must cover IF2+IF3+IF4 (=3)** — under-counting it (left at 2) made the host reject the whole
 config = "device not recognised"; the descriptor byte-count (277) + AC wTotalLength (75) must also be exact.

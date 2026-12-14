@@ -574,126 +574,10 @@ void tt_reamp_init(void)
 // the consumer owns s_ro_rd, so this stays SPSC-correct when called from the foreground command handler.
 void tt_reamp_recenter(void) { s_ro_recenter = 1; }
 
-// ---- reamp FEEDBACK (EP 0x84) — v3, 2026-12-14: the MEASURED codec rate, 16.16 ------------------------------
-// v1 (12-10, dc76025) and v2 (12-14, 36ea254) sent 10.14 values SERVOED on the OUT-ring fill. Both killed the drift
-// but made macOS insert silence (~55-120 gaps/s; v2: whenever input + output were open in ONE process = the studio).
-// A servo value wanders (-10..-55 ppm read to read) and disagrees with the clock the async IN implies. v3 sends
-// what a real interface sends: the codec's actual samples per USB frame, MEASURED — audio-callback sample count
-// over its DWT cycle span, divided by SOF frames over theirs (the CPU clock cancels) — averaged over ~1 s and
-// lightly smoothed. Same clock the IN stream follows, so the host sees ONE consistent rate. 4-byte 16.16 (the
-// 12-10 note's other untried variable). The pedal's slip/dup deadband still mops up any residual.
-#define FB_NOMINAL  (48UL << 16)
-#define FB_WIN      1024U                 // SOF frames per measurement window (~1.02 s)
-static uint8_t           s_fb_buf[4];
-static volatile uint8_t  s_fb_busy   = 0;
-static volatile uint32_t s_fb_val    = FB_NOMINAL;
-static volatile uint32_t s_fb_sent   = 0;
-static volatile uint32_t s_fb_incomp = 0;
-static volatile uint32_t s_fb_meas   = 0;     // last smoothed measurement (0 = none yet)
-static volatile uint32_t s_fb_reject = 0;     // windows rejected as implausible (> ±1 %)
-static volatile uint32_t s_fb_raw    = 0;     // last raw window value, 16.16 (diag)
-volatile uint32_t s_fb_reject_raw_dbg = 0;
-
-// audio side: written by the audio callback (usb_audio_push), read by the SOF ISR through a seqlock
-static volatile uint32_t s_rt_seq = 0, s_rt_smp = 0, s_rt_cyc = 0;
-void tt_reamp_rate_tick(uint32_t n)   // EVERY audio callback (main.cpp), recording or not
-{
-    s_rt_seq++; __DMB();
-    s_rt_smp += n;
-    s_rt_cyc  = DWT->CYCCNT;
-    __DMB(); s_rt_seq++;
-}
-static void rate_read(uint32_t *smp, uint32_t *cyc)
-{
-    uint32_t q;
-    do { q = s_rt_seq; __DMB(); *smp = s_rt_smp; *cyc = s_rt_cyc; __DMB(); } while((q & 1U) || q != s_rt_seq);
-}
-
-// SOF side: every frame while the reamp streams
-static uint32_t s_fs_n = 0, s_fs_cyc0 = 0, s_fs_smp0 = 0, s_fs_acyc0 = 0;
-// ⚠ The composite SOF hook runs TWICE per USB frame (first build measured exactly 24.0 smp/frame), so frames are
-// counted from the core's own frame number (OTG DSTS.FNSOF), and a repeat call in the same frame is ignored.
-static uint32_t s_fs_lastfn = 0xFFFFFFFFU;
-void tt_reamp_sof(USBD_HandleTypeDef *pdev)
-{
-    if(!s_ro_streaming) { s_fs_n = 0; return; }
-    const uint32_t base = (uint32_t)((PCD_HandleTypeDef *)pdev->pData)->Instance;
-    const uint32_t fn   = (((USB_OTG_DeviceTypeDef *)(base + USB_OTG_DEVICE_BASE))->DSTS >> 8) & 0x3FFFU;
-    if(fn == s_fs_lastfn) return;
-    s_fs_lastfn = fn;
-    const uint32_t now = DWT->CYCCNT;
-    if(s_fs_n == 0)
-    {
-        s_fs_cyc0 = now;
-        rate_read(&s_fs_smp0, &s_fs_acyc0);
-        s_fs_n = 1;
-        return;
-    }
-    if(s_fs_n++ < FB_WIN) return;
-    uint32_t smp1, acyc1;
-    rate_read(&smp1, &acyc1);
-    const uint64_t dfr   = FB_WIN;                    // frames between the two SOF stamps
-    const uint64_t dfcyc = (uint32_t)(now - s_fs_cyc0);
-    const uint64_t dsmp  = (uint32_t)(smp1 - s_fs_smp0);
-    const uint64_t dacyc = (uint32_t)(acyc1 - s_fs_acyc0);
-    if(dacyc && dsmp)
-    {
-        const uint64_t v = (dsmp * dfcyc * 65536ULL) / (dacyc * dfr);   // samples per frame, 16.16
-        s_fb_raw = (uint32_t)v;
-        if(v > FB_NOMINAL - FB_NOMINAL / 100U && v < FB_NOMINAL + FB_NOMINAL / 100U)
-            s_fb_meas = s_fb_meas ? (uint32_t)((3ULL * s_fb_meas + v) / 4U) : (uint32_t)v;
-        else
-            s_fb_reject++;
-    }
-    s_fs_cyc0 = now; s_fs_smp0 = smp1; s_fs_acyc0 = acyc1; s_fs_n = 1;
-}
-
-static uint32_t FbValue(void) { return s_fb_meas ? s_fb_meas : FB_NOMINAL; }
-
-static void FbSend(USBD_HandleTypeDef *pdev)
-{
-    if(!s_ro_streaming || s_fb_busy) return;
-    const uint32_t v = FbValue();
-    s_fb_val = v;
-    const uint32_t w = (v + 2U) >> 2;            // 16.16 -> 10.14 for the wire
-    s_fb_buf[0] = (uint8_t)(w);
-    s_fb_buf[1] = (uint8_t)(w >> 8);
-    s_fb_buf[2] = (uint8_t)(w >> 16);
-    s_fb_busy = 1;
-    s_fb_sent++;
-    USBD_LL_Transmit(pdev, REAMP_FB_EP, s_fb_buf, REAMP_FB_SIZE);
-}
-
-void tt_reamp_fb_datain(USBD_HandleTypeDef *pdev)
-{
-    s_fb_busy = 0;
-    FbSend(pdev);
-}
-
-void tt_reamp_fb_isoincomplete(USBD_HandleTypeDef *pdev)
-{
-    if(!s_ro_streaming) return;
-    s_fb_incomp++;
-    USBD_LL_FlushEP(pdev, REAMP_FB_EP);
-    s_fb_busy = 0;
-    FbSend(pdev);
-}
-
-void tt_reamp_fb_stats(uint32_t *fb, uint32_t *sent, uint32_t *incomp, uint32_t *fill_filt)
-{
-    *fb = s_fb_val; *sent = s_fb_sent; *incomp = s_fb_incomp; *fill_filt = s_fb_reject; s_fb_reject_raw_dbg = s_fb_raw;
-}
-
 void tt_reamp_deinit(USBD_HandleTypeDef *pdev)
 {
-    if(s_ro_streaming)
-    {
-        USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
-#if REAMP_EXPLICIT_FB
-        USBD_LL_CloseEP(pdev, REAMP_FB_EP);
-#endif
-    }
-    s_ro_alt = 0; s_ro_streaming = 0; s_fb_busy = 0;
+    if(s_ro_streaming) USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
+    s_ro_alt = 0; s_ro_streaming = 0;
 }
 
 static void ReampStart(USBD_HandleTypeDef *pdev)
@@ -704,14 +588,6 @@ static void ReampStart(USBD_HandleTypeDef *pdev)
     s_ro_recenter = 0;
     s_ro_streaming = 1;
     USBD_LL_PrepareReceive(pdev, REAMP_OUT_EP, s_ro_rx, REAMP_MAX_PACKET);  // arm the first receive
-    // feedback EP: opens with the data EP (same alt setting), first value sent at once
-#if REAMP_EXPLICIT_FB
-    USBD_LL_OpenEP(pdev, REAMP_FB_EP, USBD_EP_TYPE_ISOC, REAMP_FB_SIZE);
-    pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 1U;
-    s_fb_busy = 0;
-    s_fs_n = 0;                                   // restart the rate window (keep the last measurement)
-    FbSend(pdev);
-#endif
 }
 
 static void ReampStop(USBD_HandleTypeDef *pdev)
@@ -720,12 +596,6 @@ static void ReampStop(USBD_HandleTypeDef *pdev)
     USBD_LL_FlushEP(pdev, REAMP_OUT_EP);
     USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
     pdev->ep_out[REAMP_OUT_EP & 0x0FU].is_used = 0U;
-#if REAMP_EXPLICIT_FB
-    USBD_LL_FlushEP(pdev, REAMP_FB_EP);
-    USBD_LL_CloseEP(pdev, REAMP_FB_EP);
-    pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 0U;
-#endif
-    s_fb_busy = 0;
 }
 
 uint8_t tt_reamp_setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
