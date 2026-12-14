@@ -3368,6 +3368,13 @@ static void HandleCommand(const char* line)
         // silent-gap locator: usb = zeros arrived in the packets (host side); out = zeros the engine read
         TtPrintLine("reamp gaps usb=%lu (%lu smp) out=%lu (%lu smp)",
                      (unsigned long)c[10], (unsigned long)c[11], (unsigned long)c[12], (unsigned long)c[13]);
+        // async feedback (EP 0x84): value in samples/frame (10.14), packets sent, missed, the fill it servos on
+        uint32_t fb, fbs, fbi, fbf;
+        tt_reamp_fb_stats(&fb, &fbs, &fbi, &fbf);
+        TtPrintLine("reamp fb=%lu.%05lu smp/frame (%+ld ppm) sent=%lu incomp=%lu fill~%lu",
+                     (unsigned long)(fb >> 14), (unsigned long)(((fb & 0x3FFFU) * 100000UL) >> 14),
+                     (long)(((int64_t)fb - (48 << 14)) * 1000000LL / (48 << 14)),
+                     (unsigned long)fbs, (unsigned long)fbi, (unsigned long)fbf);
         return;
     }
     if(strncmp(line, "reampmix", 8) == 0)

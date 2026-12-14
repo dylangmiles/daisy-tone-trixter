@@ -574,10 +574,74 @@ void tt_reamp_init(void)
 // the consumer owns s_ro_rd, so this stays SPSC-correct when called from the foreground command handler.
 void tt_reamp_recenter(void) { s_ro_recenter = 1; }
 
+// ---- reamp FEEDBACK (EP 0x84, 2026-12-14) ---------------------------------------------------------------
+// Tells the host how many samples per frame to send, in 10.14 fixed point (48.0 = 48 << 14). It is a servo on
+// the OUT ring: nominal 48, plus a small correction from how far the (low-passed) fill sits from REAMP_TARGET.
+// The ring is drained by the codec clock, so holding it at target makes the host's average send rate EQUAL the
+// pedal's real rate — no creep, no host-inserted zeros. Gain: FB_KP LSB per sample of error, 1 LSB = 1/16384
+// sample/frame (~1.3 ppm) -> loop time constant ~4 s, steady-state offset ~10 samples for a 45 ppm clock.
+#define FB_NOMINAL  (48U << 14)
+#define FB_KP       4
+#define FB_CLAMP    2048          // ±1/8 sample/frame (±2600 ppm) — far beyond any real clock error
+static uint8_t           s_fb_buf[4];
+static volatile uint8_t  s_fb_busy   = 0;
+static volatile uint32_t s_fb_val    = FB_NOMINAL;
+static volatile uint32_t s_fb_sent   = 0;
+static volatile uint32_t s_fb_incomp = 0;
+static int32_t           s_fb_filt   = (int32_t)(REAMP_TARGET << 8);   // fill, Q24.8, low-passed
+
+static uint32_t FbValue(void)
+{
+    const int32_t fill = (int32_t)(s_ro_wr - s_ro_rd);
+    s_fb_filt += ((fill << 8) - s_fb_filt) >> 6;                         // ~64 ms one-pole low-pass
+    int32_t err = (int32_t)REAMP_TARGET - (s_fb_filt >> 8);              // + = ring low -> ask for more
+    int32_t adj = err * FB_KP;
+    if(adj >  FB_CLAMP) adj =  FB_CLAMP;
+    if(adj < -FB_CLAMP) adj = -FB_CLAMP;
+    return (uint32_t)((int32_t)FB_NOMINAL + adj);
+}
+
+static void FbSend(USBD_HandleTypeDef *pdev)
+{
+    if(!s_ro_streaming || s_fb_busy) return;
+    const uint32_t v = FbValue();
+    s_fb_val = v;
+    s_fb_buf[0] = (uint8_t)(v);
+    s_fb_buf[1] = (uint8_t)(v >> 8);
+    s_fb_buf[2] = (uint8_t)(v >> 16);
+    s_fb_busy = 1;
+    s_fb_sent++;
+    USBD_LL_Transmit(pdev, REAMP_FB_EP, s_fb_buf, REAMP_FB_SIZE);
+}
+
+void tt_reamp_fb_datain(USBD_HandleTypeDef *pdev)
+{
+    s_fb_busy = 0;
+    FbSend(pdev);
+}
+
+void tt_reamp_fb_isoincomplete(USBD_HandleTypeDef *pdev)
+{
+    if(!s_ro_streaming) return;
+    s_fb_incomp++;
+    USBD_LL_FlushEP(pdev, REAMP_FB_EP);
+    s_fb_busy = 0;
+    FbSend(pdev);
+}
+
+void tt_reamp_fb_stats(uint32_t *fb, uint32_t *sent, uint32_t *incomp, uint32_t *fill_filt)
+{
+    *fb = s_fb_val; *sent = s_fb_sent; *incomp = s_fb_incomp; *fill_filt = (uint32_t)(s_fb_filt >> 8);
+}
+
 void tt_reamp_deinit(USBD_HandleTypeDef *pdev)
 {
-    if(s_ro_streaming) USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
-    s_ro_alt = 0; s_ro_streaming = 0;
+    if(s_ro_streaming)
+    {
+        USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
+        USBD_LL_CloseEP(pdev, REAMP_FB_EP);
+    }
+    s_ro_alt = 0; s_ro_streaming = 0; s_fb_busy = 0;
 }
 
 static void ReampStart(USBD_HandleTypeDef *pdev)
@@ -588,6 +652,12 @@ static void ReampStart(USBD_HandleTypeDef *pdev)
     s_ro_recenter = 0;
     s_ro_streaming = 1;
     USBD_LL_PrepareReceive(pdev, REAMP_OUT_EP, s_ro_rx, REAMP_MAX_PACKET);  // arm the first receive
+    // feedback EP: opens with the data EP (same alt setting), first value sent at once
+    USBD_LL_OpenEP(pdev, REAMP_FB_EP, USBD_EP_TYPE_ISOC, REAMP_FB_SIZE);
+    pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 1U;
+    s_fb_busy = 0;
+    s_fb_filt = (int32_t)(REAMP_TARGET << 8);
+    FbSend(pdev);
 }
 
 static void ReampStop(USBD_HandleTypeDef *pdev)
@@ -596,6 +666,10 @@ static void ReampStop(USBD_HandleTypeDef *pdev)
     USBD_LL_FlushEP(pdev, REAMP_OUT_EP);
     USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
     pdev->ep_out[REAMP_OUT_EP & 0x0FU].is_used = 0U;
+    USBD_LL_FlushEP(pdev, REAMP_FB_EP);
+    USBD_LL_CloseEP(pdev, REAMP_FB_EP);
+    pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 0U;
+    s_fb_busy = 0;
 }
 
 uint8_t tt_reamp_setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
