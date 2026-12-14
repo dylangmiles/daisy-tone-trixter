@@ -6,9 +6,9 @@
 // is the clock master, so the iso IN endpoint (now EP 0x83) is ASYNCHRONOUS — ~48 samples/frame
 // nudged ±1 to keep the ring centred, no feedback endpoint.
 //
-// ⚠ The ring stores 24-bit precision (int32); BuildAndSend packs stream 1 (the dries) as 24-bit and stream 2
-// (MAIN + wets) as TPDF-dithered 16-bit — see the SPLIT-STREAM note in tt_audio_stream.h.
-// Channel order per frame: [MAIN, MAIN, DRY, WET].
+// ⚠ The ring stores 24-bit precision (int32); BuildAndSend packs ONE iso-IN stream, all 5 channels as
+// TPDF-dithered 16-bit — see the single-stream note in tt_audio_stream.h (two streams made macOS restart the
+// device). Channel order per frame: [A DRY, B DRY, MAIN, A WET, B WET].
 #include "tt_audio_stream.h"
 #include "usbd_core.h"
 #include "usbd_ctlreq.h"
@@ -28,8 +28,7 @@
 static int32_t  s_ring[RING_WORDS] __attribute__((section(".sdram_bss")));
 static volatile uint32_t  s_wr, s_rd;
 
-static volatile uint8_t   s_alt        = 0;   // IF3 (stream 1) alt
-static volatile uint8_t   s_alt2       = 0;   // IF5 (stream 2) alt
+static volatile uint8_t   s_alt        = 0;   // IF3 alt
 static volatile uint8_t   s_streaming  = 0;
 static volatile uint32_t  s_frames     = 0;
 static volatile uint32_t  s_underruns  = 0;
@@ -49,14 +48,10 @@ static volatile uint32_t  s_recenter   = 0;   // times the ring was force-draine
 #define FILL_AVG_K  5                 // EMA shift: τ ≈ 32 frames ≈ 32 ms (sawtooth period is ~1.3 frames)
 static int32_t  s_favg = 0;           // EMA accumulator; filtered fill = s_favg >> FILL_AVG_K (0 = unseeded)
 
-static uint8_t  s_tx[AUDIO_MAX_PACKET]   __attribute__((aligned(4), section(".sdram_bss")));  // stream 1 (24-bit)
-static uint8_t  s_tx2[AUDIO_MAX_PACKET2] __attribute__((aligned(4), section(".sdram_bss"))); // stream 2 (16-bit)
+static uint8_t  s_tx[AUDIO_MAX_PACKET]   __attribute__((aligned(4), section(".sdram_bss")));  // the one IN packet
 
-// ⚠ TWO STREAMS, ONE RING, LOCKSTEP (2026-12-10). Each frame's packet PAIR is built from the SAME ring frames
-// and only once BOTH open endpoints have finished their previous packet, so stream 1 (dries) and stream 2
-// (MAIN + wets) carry identical sample counts frame after frame — they can't drift apart. A packet the host
-// MISSED (iso-incomplete) is RE-SENT unchanged rather than dropped: dropping it from one stream only would slip
-// that stream a packet behind the other for good.
+// ONE iso-IN stream (2026-12-14). The [2] arrays below are left from the two-stream build (2026-12-10..14);
+// only index 0 (EP 0x83) is ever opened now, so the "pair" logic reduces to one packet per frame.
 static volatile uint8_t  s_on[2]   = {0, 0};   // EP open (its interface at alt 1)
 static volatile uint8_t  s_busy[2] = {0, 0};   // a packet is armed on that EP
 static uint32_t          s_len[2]  = {0, 0};   // armed packet length (bytes), for a re-send
@@ -130,29 +125,23 @@ static void BuildAndSend(USBD_HandleTypeDef *pdev)
     if(have < samples) s_underruns++;
     ev_packet(fill, samples, have);
 
-    uint8_t *d1 = s_tx, *d2 = s_tx2;
+    uint8_t *d = s_tx;
     uint32_t rd = s_rd;
     for(uint32_t f = 0; f < samples; f++)
     {
         int32_t v[AUDIO_RING_CH] = {0, 0, 0, 0, 0};          // pad on underrun
         if(f < have)
             for(uint32_t c = 0; c < AUDIO_RING_CH; c++) v[c] = s_ring[rd++ & RING_MASK];
-        for(uint32_t c = 0; c < AUDIO_CH1; c++)              // stream 1: A DRY, B DRY — 24-bit LE
-        {
-            *d1++ = (uint8_t)(v[c]); *d1++ = (uint8_t)(v[c] >> 8); *d1++ = (uint8_t)(v[c] >> 16);
-        }
-        for(uint32_t c = AUDIO_CH1; c < AUDIO_RING_CH; c++)  // stream 2: MAIN, A WET, B WET — 16-bit dithered
+        for(uint32_t c = 0; c < AUDIO_CHANNELS; c++)         // A DRY, B DRY, MAIN, A WET, B WET — 16-bit dithered
         {
             const int16_t q = to16_dither(v[c]);
-            *d2++ = (uint8_t)(q); *d2++ = (uint8_t)((uint16_t)q >> 8);
+            *d++ = (uint8_t)(q); *d++ = (uint8_t)((uint16_t)q >> 8);
         }
     }
     s_rd = rd;
     s_frames++;
-    s_len[0] = samples * AUDIO_CH1 * AUDIO_SUBFRAME;
-    s_len[1] = samples * AUDIO_CH2 * AUDIO_SUBFRAME2;
-    if(s_on[0]) { s_busy[0] = 1; USBD_LL_Transmit(pdev, AUDIO_IN_EP,  s_tx,  s_len[0]); }
-    if(s_on[1]) { s_busy[1] = 1; USBD_LL_Transmit(pdev, AUDIO_IN2_EP, s_tx2, s_len[1]); }
+    s_len[0] = samples * AUDIO_CHANNELS * AUDIO_SUBFRAME;
+    if(s_on[0]) { s_busy[0] = 1; USBD_LL_Transmit(pdev, AUDIO_IN_EP, s_tx, s_len[0]); }
 }
 
 // Build the next pair only when every OPEN endpoint is idle (lockstep).
@@ -183,11 +172,11 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
     uint32_t w = wr;
     for(uint32_t i = 0; i < n; i++)
     {
-        s_ring[w++ & RING_MASK] = f2i24(cha_dry[i]);   // stream 1 ch1: CH A DRY  (24-bit)
-        s_ring[w++ & RING_MASK] = f2i24(chb_dry[i]);   // stream 1 ch2: CH B DRY  (24-bit)
-        s_ring[w++ & RING_MASK] = f2i24(master[i]);    // stream 2 ch1: MAIN      (16-bit)
-        s_ring[w++ & RING_MASK] = f2i24(cha_wet[i]);   // stream 2 ch2: CH A WET  (16-bit)
-        s_ring[w++ & RING_MASK] = f2i24(chb_wet[i]);   // stream 2 ch3: CH B WET  (16-bit)
+        s_ring[w++ & RING_MASK] = f2i24(cha_dry[i]);   // USB ch1: CH A DRY
+        s_ring[w++ & RING_MASK] = f2i24(chb_dry[i]);   // USB ch2: CH B DRY
+        s_ring[w++ & RING_MASK] = f2i24(master[i]);    // USB ch3: MAIN
+        s_ring[w++ & RING_MASK] = f2i24(cha_wet[i]);   // USB ch4: CH A WET
+        s_ring[w++ & RING_MASK] = f2i24(chb_wet[i]);   // USB ch5: CH B WET   (all sent 16-bit dithered)
     }
     __DMB();
     s_wr = w;
@@ -196,12 +185,12 @@ void usb_audio_push(const float *master, const float *cha_dry, const float *cha_
 // ---- ops called by the composite class ------------------------------------------------------------
 void tt_audio_init(void)
 {
-    s_alt = 0; s_alt2 = 0; s_streaming = 0; s_wr = s_rd = 0; s_favg = 0;
+    s_alt = 0; s_streaming = 0; s_wr = s_rd = 0; s_favg = 0;
     s_on[0] = s_on[1] = 0; s_busy[0] = s_busy[1] = 0;
     ev_init_clock();
 }
 
-static uint8_t ep_of(int k) { return k == 0 ? AUDIO_IN_EP : AUDIO_IN2_EP; }
+static uint8_t ep_of(int k) { (void)k; return AUDIO_IN_EP; }   // one IN stream now (index 0)
 
 static void CloseOne(USBD_HandleTypeDef *pdev, int k)
 {
@@ -217,7 +206,7 @@ void tt_audio_deinit(USBD_HandleTypeDef *pdev)
 {
     CloseOne(pdev, 0);
     CloseOne(pdev, 1);
-    s_alt = 0; s_alt2 = 0; s_streaming = 0;
+    s_alt = 0; s_streaming = 0;
 }
 
 // Open one stream's EP. The first stream to open resets the ring; a stream joining a running one keeps it, and
@@ -225,7 +214,7 @@ void tt_audio_deinit(USBD_HandleTypeDef *pdev)
 static void OpenOne(USBD_HandleTypeDef *pdev, int k)
 {
     if(s_on[k]) return;
-    USBD_LL_OpenEP(pdev, ep_of(k), USBD_EP_TYPE_ISOC, k == 0 ? AUDIO_MAX_PACKET : AUDIO_MAX_PACKET2);
+    USBD_LL_OpenEP(pdev, ep_of(k), USBD_EP_TYPE_ISOC, AUDIO_MAX_PACKET);
     pdev->ep_in[ep_of(k) & 0x0FU].is_used = 1U;
     s_busy[k] = 0;
     if(!s_streaming)
@@ -250,7 +239,7 @@ uint8_t tt_audio_setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
                 case USB_REQ_GET_INTERFACE:
                 {
                     static uint8_t alt;
-                    alt = ((req->wIndex & 0xFFU) == AUDIO_AS_IN2_INTERFACE) ? s_alt2 : s_alt;
+                    alt = s_alt;
                     USBD_CtlSendData(pdev, &alt, 1U);
                     break;
                 }
@@ -258,12 +247,11 @@ uint8_t tt_audio_setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
                 {
                     const uint8_t ifn = (uint8_t)(req->wIndex & 0xFFU);
                     const uint8_t alt = (uint8_t)(req->wValue & 0xFFU);
-                    if(ifn == AUDIO_AS_INTERFACE || ifn == AUDIO_AS_IN2_INTERFACE)
+                    if(ifn == AUDIO_AS_INTERFACE)
                     {
-                        const int k = (ifn == AUDIO_AS_INTERFACE) ? 0 : 1;
-                        if(alt == 1U) OpenOne(pdev, k);
-                        else          CloseOne(pdev, k);
-                        if(k == 0) s_alt = alt; else s_alt2 = alt;
+                        if(alt == 1U) OpenOne(pdev, 0);
+                        else          CloseOne(pdev, 0);
+                        s_alt = alt;
                     }
                     break;
                 }
@@ -327,25 +315,29 @@ uint8_t tt_audio_setup(USBD_HandleTypeDef *pdev, USBD_SetupReqTypedef *req)
 
 void tt_audio_datain(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    const int k = (epnum == (AUDIO_IN_EP & 0x0FU)) ? 0 : 1;
+    (void)epnum;
+    const int k = 0;
     s_busy[k] = 0;
     s_run[k] = 0;                    // instrumentation: the miss run on this EP ended
     TrySend(pdev);
 }
 
-// The host missed this EP's packet: RE-SEND the same packet (its buffer is untouched until the next pair is
-// built, which waits on this EP) — dropping it would put this stream a packet behind the other one for good.
+// The host missed this frame's packet: drop it and move on (see the end of the function).
 void tt_audio_isoincomplete(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
-    const int k = (epnum == (AUDIO_IN_EP & 0x0FU)) ? 0 : 1;
+    (void)epnum;
+    const int k = 0;
     if(!s_on[k]) return;
     s_isoincomp++;
     ev_open(1);                                  // instrumentation
     s_cur.ii[k]++;
     if(++s_run[k] > s_cur.run_max[k]) s_cur.run_max[k] = s_run[k];
     s_cur.last_ms = HAL_GetTick();
+    // One stream: nothing to keep aligned, so DROP the missed packet and build the next frame (the pre-split
+    // behaviour that ran for weeks). Re-sending held the ring back and forced a p50 drain afterwards.
     USBD_LL_FlushEP(pdev, ep_of(k));
-    USBD_LL_Transmit(pdev, ep_of(k), k == 0 ? s_tx : s_tx2, s_len[k]);
+    s_busy[k] = 0;
+    TrySend(pdev);
 }
 
 // ---- status ---------------------------------------------------------------------------------------
@@ -651,7 +643,7 @@ void tt_reamp_dataout(USBD_HandleTypeDef *pdev, uint8_t epnum)
 {
     if(!s_ro_streaming) return;
     const uint32_t bytes = USBD_LL_GetRxDataSize(pdev, epnum);
-    const uint32_t n     = bytes / (REAMP_CHANNELS * AUDIO_SUBFRAME);   // stereo FRAMES this packet
+    const uint32_t n     = bytes / (REAMP_CHANNELS * REAMP_SUBFRAME);   // stereo FRAMES this packet
     uint32_t w = s_ro_wr;
     const uint8_t *p = s_ro_rx;
     for(uint32_t i = 0; i < n; i++)
@@ -659,7 +651,7 @@ void tt_reamp_dataout(USBD_HandleTypeDef *pdev, uint8_t epnum)
         int32_t v[REAMP_CHANNELS];
         for(uint32_t c = 0; c < REAMP_CHANNELS; c++)
         {
-#if AUDIO_SUBFRAME == 3
+#if REAMP_SUBFRAME == 3
             int32_t x = (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
             x >>= 8;                        // sign-extend 24-bit into 32-bit
             p += 3;

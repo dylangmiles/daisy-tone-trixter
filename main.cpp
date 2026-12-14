@@ -13,6 +13,7 @@
 // Watch:  screen /dev/tty.usbmodem* 115200   — or any serial terminal at 115200
 
 #include "daisy_seed.h"
+#include "util/hal_map.h"   // GetHALPort/GetHALPin -- I2cBusRecover re-muxes the I2C pins
 #include "board.h"
 
 // ⚠ NO extern "C" wrapper: dsp_chain.cpp compiles as C++ here, so both sides must agree on
@@ -1076,6 +1077,57 @@ static bool CheckBoard()
     auto v = hw.CheckBoardVersion();
     TtPrintLine("  detected: %s", BoardName(v));
     return v == DaisySeed::BoardVersion::DAISY_SEED_3;
+}
+
+// ---------------------------------------------------------------------------------------------
+// ⚠ I2C BUS RECOVERY — run BEFORE i2c.Init (and again if the OLED does not answer).
+//
+// The PCB's 4-pin I2C OLED has NO RES pin: the D13 reset pulse below reaches nothing, so the SH1106
+// is only reset by a POWER cycle. A warm reset (`dfu` → flash → app start, NVIC reset, watchdog)
+// restarts the MCU while the panel stays powered — and if that lands mid-byte the SH1106 can be left
+// holding SDA LOW, waiting for clocks that never come. The new firmware's scan then finds nothing
+// and the panel keeps showing the old firmware's last frame. Seen 2026-12-14: OLED frozen after a
+// DFU flash while audio, USB and the console all ran — only a power cycle recovered it.
+//
+// The standard cure (I2C spec §3.1.16): drive SCL by hand, up to 9 clocks until the slave releases
+// SDA, then a STOP. Harmless on an idle bus (the slaves see a STOP and nothing else).
+static void I2cBusRecover()
+{
+    GPIO scl, sda;
+    scl.Init(tt::P(tt::kOledScl), GPIO::Mode::OPEN_DRAIN, GPIO::Pull::PULLUP);
+    sda.Init(tt::P(tt::kOledSda), GPIO::Mode::OPEN_DRAIN, GPIO::Pull::PULLUP);
+    sda.Write(true);
+    scl.Write(true);
+    System::DelayUs(10);
+    for(int i = 0; i < 9 && !sda.Read(); i++)
+    {
+        scl.Write(false);
+        System::DelayUs(5);
+        scl.Write(true);
+        System::DelayUs(5);
+    }
+    // STOP: SDA low → high while SCL is high.
+    scl.Write(false);
+    System::DelayUs(5);
+    sda.Write(false);
+    System::DelayUs(5);
+    scl.Write(true);
+    System::DelayUs(5);
+    sda.Write(true);
+    System::DelayUs(10);
+    // ⚠ Hand the pins BACK to I2C1 here (AF4, open-drain) -- do NOT just DeInit them. HAL_I2C_Init only
+    // runs MspInit (which sets the alternate function) while the handle's state is RESET, i.e. on the
+    // FIRST init. Every later I2CHandle::Init leaves the pins as they are, so a recovery that released
+    // them left the whole bus dead (OLED and the HP amp both vanished from the scan, 2026-12-14).
+    GPIO_InitTypeDef gi = {};
+    gi.Mode      = GPIO_MODE_AF_OD;
+    gi.Pull      = GPIO_NOPULL;
+    gi.Speed     = GPIO_SPEED_FREQ_LOW;
+    gi.Alternate = GPIO_AF4_I2C1;
+    gi.Pin       = daisy::GetHALPin(tt::P(tt::kOledScl));
+    HAL_GPIO_Init(daisy::GetHALPort(tt::P(tt::kOledScl)), &gi);
+    gi.Pin       = daisy::GetHALPin(tt::P(tt::kOledSda));
+    HAL_GPIO_Init(daisy::GetHALPort(tt::P(tt::kOledSda)), &gi);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4101,12 +4153,31 @@ int main(void)
     oled_res.Write(true);
     System::Delay(50);
 
+    // ⚠ The 4-pin OLED has no RES — the pulse above is for the old 7-pin module. Free the bus by hand
+    // instead, in case a warm reset left the SH1106 mid-byte (see I2cBusRecover).
+    I2cBusRecover();
+
     bool i2c_ok = false;
     if(i2c.Init(cfg) != I2CHandle::Result::OK)
         TtPrintLine("  I2C init FAILED");
     else
     {
         i2c_ok = ScanI2c(i2c);
+        // ⚠ THE RETRY IS PART OF THE FIX, not a nicety. Bench 2026-12-14, warm `dfu` resets: with the
+        // recovery but a broken retry the OLED came up ABSENT; with the retry working it came up FOUND --
+        // the first scan after a warm reset can miss a panel that answers a moment later. Before the AF
+        // re-mux in I2cBusRecover, every retry killed the bus outright (the HP amp vanished too).
+        // ⚠ Boot only: a runtime recover+scan (tried as an `i2cscan` command) reported PHANTOM
+        // responders (0x17, 0x48, 0x23, 0x54) 2 runs in 3 with audio running -- do not add a live
+        // self-heal on top of this without understanding that first.
+        for(int attempt = 2; !i2c_ok && attempt <= 3; attempt++)
+        {
+            TtPrintLine("  OLED not answering -- recovering the I2C bus, attempt %d/3", attempt);
+            System::Delay(20);
+            I2cBusRecover();
+            if(i2c.Init(cfg) == I2CHandle::Result::OK)
+                i2c_ok = ScanI2c(i2c);
+        }
         // bring up the TPA6130A2 headphone monitor (bus up, OLED or not) -- verified, see HpAmpVerify
         const bool hp_ok = HpAmpApplyVerified(5);
         TtPrintLine("  HP amp (TPA6130A2 0x60): %s, vol %d/63 %s (`hpvol`/`hp` to adjust)",
