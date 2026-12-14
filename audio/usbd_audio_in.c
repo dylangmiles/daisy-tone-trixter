@@ -689,7 +689,9 @@ void tt_reamp_deinit(USBD_HandleTypeDef *pdev)
     if(s_ro_streaming)
     {
         USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
+#if REAMP_EXPLICIT_FB
         USBD_LL_CloseEP(pdev, REAMP_FB_EP);
+#endif
     }
     s_ro_alt = 0; s_ro_streaming = 0; s_fb_busy = 0;
 }
@@ -703,11 +705,13 @@ static void ReampStart(USBD_HandleTypeDef *pdev)
     s_ro_streaming = 1;
     USBD_LL_PrepareReceive(pdev, REAMP_OUT_EP, s_ro_rx, REAMP_MAX_PACKET);  // arm the first receive
     // feedback EP: opens with the data EP (same alt setting), first value sent at once
+#if REAMP_EXPLICIT_FB
     USBD_LL_OpenEP(pdev, REAMP_FB_EP, USBD_EP_TYPE_ISOC, REAMP_FB_SIZE);
     pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 1U;
     s_fb_busy = 0;
     s_fs_n = 0;                                   // restart the rate window (keep the last measurement)
     FbSend(pdev);
+#endif
 }
 
 static void ReampStop(USBD_HandleTypeDef *pdev)
@@ -716,9 +720,11 @@ static void ReampStop(USBD_HandleTypeDef *pdev)
     USBD_LL_FlushEP(pdev, REAMP_OUT_EP);
     USBD_LL_CloseEP(pdev, REAMP_OUT_EP);
     pdev->ep_out[REAMP_OUT_EP & 0x0FU].is_used = 0U;
+#if REAMP_EXPLICIT_FB
     USBD_LL_FlushEP(pdev, REAMP_FB_EP);
     USBD_LL_CloseEP(pdev, REAMP_FB_EP);
     pdev->ep_in[REAMP_FB_EP & 0x0FU].is_used = 0U;
+#endif
     s_fb_busy = 0;
 }
 

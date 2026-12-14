@@ -376,8 +376,15 @@ for quick A/B (keeps the IR loaded; via `dsp_chain_set_ir_enabled`); `irs` repor
 signal INTO the pedal over a new UAC2 **iso-OUT endpoint (IF4, EP 0x03)** and it is summed into the
 **chain input**: `chain_in = in[0]*live + reamp*reamp_level` (set with **`reampmix`**: `1 0` normal play,
 `0 1` bit-exact A/B — the recorded DRY replayed through the chain exactly as the DSP saw it live, more
-faithful than a cable, `1 1` play-over). ADAPTIVE sync, NO feedback EP (ring absorbs drift) — proven to
-work on macOS, so no FIFO re-carve (mono 24-bit OUT ≤150 B fits the existing RxFIFO). ⚠ The Audio **IAD
+faithful than a cable, `1 1` play-over). ASYNC with **IMPLICIT FEEDBACK** (2026-12-14): the audio IN EP 0x83 is declared
+attr **0x25** (iso + async + implicit feedback) and the OUT 0x03 async **0x05**, so the Mac paces the reamp from
+the IN stream's own packet sizes — ONE timebase. ⚠ Was ADAPTIVE with no feedback (to 2026-12-14): the Mac sent a
+fixed 48/frame at the USB clock while the codec runs ~−40 ppm slow, and when input + output were open in one process
+(the studio) macOS inserted zeros in waves (~125 runs/s = one per 8 ms block) = the reamp crackle. ⚠ **EXPLICIT
+feedback (EP 0x84) FAILED THREE TIMES** (12-10 servo; 12-14 servo; 12-14 MEASURED rate, correct to the ppm): output-
+only clean, input+output ~125 gaps/s — the separate feedback EP is a second timebase. Code kept under
+`REAMP_EXPLICIT_FB 0` (+ a DWT/DSTS codec-rate measurement). ⚠ 4-byte 16.16 feedback at FS: macOS stops the OUT.
+⚠ The composite SOF hook runs TWICE per USB frame — count frames from OTG `DSTS.FNSOF`, not calls. ⚠ The Audio **IAD
 interface count must cover IF2+IF3+IF4 (=3)** — under-counting it (left at 2) made the host reject the whole
 config = "device not recognised"; the descriptor byte-count (277) + AC wTotalLength (75) must also be exact.
 Pieces: `usbd_composite.c` (IF4 + terminals + dispatch), `usbd_audio_in.c` (`tt_reamp_*` OUT ring),

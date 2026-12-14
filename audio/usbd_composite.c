@@ -15,7 +15,7 @@
 #include "usbd_core.h"
 #include "usbd_cdc.h"       // extern USBD_ClassTypeDef USBD_CDC (ST's CDC class vtable)
 
-#define TT_COMPOSITE_CFG_SIZ  284U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 62 incl. feedback EP)
+#define TT_COMPOSITE_CFG_SIZ  277U     // CDC 75 + UAC2 audio-IN 118 + reamp OUT (IT+OT 29 + IF4 62 incl. feedback EP)
                                        // (stream 2 / IF5 removed 2026-12-14 — see tt_audio_stream.h)
 
 // ---- the composite configuration descriptor -------------------------------------------------------
@@ -83,7 +83,7 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     // Format type I (6): subslot = AUDIO_SUBFRAME bytes, resolution = AUDIO_BITS
     0x06, 0x24, 0x02, 0x01, AUDIO_SUBFRAME, AUDIO_BITS,
     // Std iso IN endpoint (7): 0x83, iso + async
-    0x07, USB_DESC_TYPE_ENDPOINT, AUDIO_IN_EP, 0x05,
+    0x07, USB_DESC_TYPE_ENDPOINT, AUDIO_IN_EP, 0x25,   // iso + async + IMPLICIT FEEDBACK: also paces the reamp OUT
     LOBYTE(AUDIO_MAX_PACKET), HIBYTE(AUDIO_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -97,7 +97,7 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     // ---- IF4: AudioStreaming alt 0 (idle) (9) ----
     0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x00, 0x00, 0x01, 0x02, 0x20, 0x00,
     // ---- IF4: AudioStreaming alt 1 (9) ----
-    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x02, 0x01, 0x02, 0x20, 0x00,   // 2 EPs: data + feedback
+    0x09, USB_DESC_TYPE_INTERFACE, AUDIO_AS_OUT_INTERFACE, 0x01, 0x01, 0x01, 0x02, 0x20, 0x00,   // 1 EP: data (rate from the IN stream, implicit feedback)
     // AS general (16): terminal link = IT id4, PCM, stereo
     0x10, 0x24, 0x01, REAMP_IT_ID, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, REAMP_CHANNELS,
     0x00, 0x00, 0x00, 0x00, 0x00,
@@ -108,9 +108,6 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-    // Std iso IN FEEDBACK endpoint (7): 0x84, iso + no sync + FEEDBACK usage (0x11), 4 bytes 16.16, every frame
-    0x07, USB_DESC_TYPE_ENDPOINT, REAMP_FB_EP, 0x11,
-    LOBYTE(REAMP_FB_SIZE), HIBYTE(REAMP_FB_SIZE), 0x01,
 };
 // The byte count is hand-kept (wTotalLength); a mismatch makes the host reject the whole device. Fail the build instead.
 _Static_assert(sizeof(s_cfg) == TT_COMPOSITE_CFG_SIZ, "TT_COMPOSITE_CFG_SIZ != config descriptor size");

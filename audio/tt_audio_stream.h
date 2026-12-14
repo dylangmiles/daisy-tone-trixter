@@ -52,6 +52,7 @@ extern "C" {
 // ⚠ ADAPTIVE sync (no feedback endpoint) for the spike — minimal descriptor, no extra FIFO. The mono
 // 24-bit OUT packet (<=150 B) fits the existing RxFIFO (0x50=320 B) so no FIFO re-carve is needed.
 #define REAMP_OUT_EP          0x03U    // iso OUT (host -> device), ASYNCHRONOUS since 2026-12-14
+#define REAMP_EXPLICIT_FB     0        // 0 = IMPLICIT feedback via the audio IN EP (0x83 attr 0x25); 1 = explicit EP 0x84
 #define REAMP_FB_EP           0x84U    // iso IN FEEDBACK for REAMP_OUT_EP: the pedal's real rate, 10.14 samples/frame
 #define REAMP_FB_SIZE         3U       // FS 3-byte 10.14. ⚠ 4-byte 16.16 tried 12-14: macOS left ~every feedback IN uncollected and stopped the OUT
 #define AUDIO_AS_OUT_INTERFACE 4U      // 2nd AudioStreaming interface (the OUT stream)
