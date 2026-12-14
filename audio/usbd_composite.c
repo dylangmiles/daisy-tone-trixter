@@ -108,7 +108,7 @@ __ALIGN_BEGIN static uint8_t s_cfg[] __ALIGN_END = {
     LOBYTE(REAMP_MAX_PACKET), HIBYTE(REAMP_MAX_PACKET), 0x01,
     // CS AS iso data endpoint (8)
     0x08, 0x25, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-    // Std iso IN FEEDBACK endpoint (7): 0x84, iso + no sync + FEEDBACK usage (0x11), 3 bytes, every frame
+    // Std iso IN FEEDBACK endpoint (7): 0x84, iso + no sync + FEEDBACK usage (0x11), 4 bytes 16.16, every frame
     0x07, USB_DESC_TYPE_ENDPOINT, REAMP_FB_EP, 0x11,
     LOBYTE(REAMP_FB_SIZE), HIBYTE(REAMP_FB_SIZE), 0x01,
 };
@@ -180,6 +180,7 @@ static uint8_t EP0_TxSent(USBD_HandleTypeDef *pdev)
 static uint8_t SOF(USBD_HandleTypeDef *pdev)
 {
     tt_audio_sof(pdev);   // count host frames while streaming (diagnostic: host frame rate vs transmits)
+    tt_reamp_sof(pdev);       // feedback: measure the codec rate against the USB frame clock
     return USBD_CDC.SOF ? USBD_CDC.SOF(pdev) : (uint8_t)USBD_OK;
 }
 

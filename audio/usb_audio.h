@@ -78,7 +78,8 @@ uint32_t tt_reamp_packets(void);                 // OUT packets received (bench 
 uint32_t tt_reamp_ring_fill(void);               // OUT ring fill (samples)
 void     tt_reamp_recenter(void);                // prime ring to target on play-start
 void     tt_reamp_counters(uint32_t c[15]);       // diag: padblk padsmp slips jumps fulldrop incomp pmin pmax fmin fmax gaps.. dups (ranges reset)
-void     tt_reamp_fb_stats(uint32_t* fb, uint32_t* sent, uint32_t* incomp, uint32_t* fill_filt);  // feedback EP diag
+void     tt_reamp_rate_tick(uint32_t n);      // audio callback: feed the codec-rate measurement
+void     tt_reamp_fb_stats(uint32_t* fb, uint32_t* sent, uint32_t* incomp, uint32_t* rejected);  // feedback EP diag
 
 #ifdef __cplusplus
 }

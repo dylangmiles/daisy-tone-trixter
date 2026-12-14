@@ -53,7 +53,7 @@ extern "C" {
 // 24-bit OUT packet (<=150 B) fits the existing RxFIFO (0x50=320 B) so no FIFO re-carve is needed.
 #define REAMP_OUT_EP          0x03U    // iso OUT (host -> device), ASYNCHRONOUS since 2026-12-14
 #define REAMP_FB_EP           0x84U    // iso IN FEEDBACK for REAMP_OUT_EP: the pedal's real rate, 10.14 samples/frame
-#define REAMP_FB_SIZE         3U       // full-speed feedback = 3 bytes (USB 2.0 §5.12.4.2)
+#define REAMP_FB_SIZE         3U       // FS 3-byte 10.14. ⚠ 4-byte 16.16 tried 12-14: macOS left ~every feedback IN uncollected and stopped the OUT
 #define AUDIO_AS_OUT_INTERFACE 4U      // 2nd AudioStreaming interface (the OUT stream)
 #define REAMP_IT_ID           0x04U    // Input Terminal: USB streaming (OUT audio enters here)
 #define REAMP_OT_ID           0x05U    // Output Terminal: to the pedal (jack / chain input)
@@ -118,7 +118,8 @@ void     tt_reamp_dataout(USBD_HandleTypeDef* pdev, uint8_t epnum);             
 void     tt_reamp_isoincomplete(USBD_HandleTypeDef* pdev);      // missed OUT token -> re-arm
 void     tt_reamp_fb_datain(USBD_HandleTypeDef* pdev);          // feedback packet sent -> send the next
 void     tt_reamp_fb_isoincomplete(USBD_HandleTypeDef* pdev);   // feedback IN missed -> flush + re-send
-void     tt_reamp_fb_stats(uint32_t* fb, uint32_t* sent, uint32_t* incomp, uint32_t* fill_filt);  // diag
+void     tt_reamp_fb_stats(uint32_t* fb, uint32_t* sent, uint32_t* incomp, uint32_t* rejected);  // diag
+void     tt_reamp_sof(USBD_HandleTypeDef* pdev);                                    // per-SOF codec-rate measurement window
 uint32_t tt_reamp_read(float* out_a, float* out_b, uint32_t n);  // app: drain n frames (L -> CH A, R -> CH B)
 uint8_t  tt_reamp_streaming(void);
 uint32_t tt_reamp_packets(void);                                // telemetry: OUT packets received
