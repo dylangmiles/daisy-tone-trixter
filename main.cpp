@@ -2445,6 +2445,30 @@ static bool SetI2cKhz(int khz)
     return true;
 }
 
+// ⚠ RUNTIME OLED RETRY (2026-12-14). The 4-pin OLED has no RES, so a warm reset can leave it unreachable and the
+// boot recovery (I2cBusRecover + 3 rescans) does not always win: 4 warm resets came back, the 5th stayed absent.
+// While the display is down the main loop calls this every few seconds. Probes ONLY 0x3C and needs 3 of 3 ACKs:
+// a recover+FULL scan at runtime once reported phantom responders, and a phantom must not mark a dead panel up.
+// Foreground only; blocks ~1 ms when the panel is absent.
+static uint32_t g_oled_retries = 0;
+static bool OledRetry()
+{
+    g_oled_retries++;
+    I2cBusRecover();
+    if(g_i2c_h.Init(g_i2c_cfg) != I2CHandle::Result::OK)
+        return false;
+    for(int i = 0; i < 3; i++)
+        if(g_i2c_h.TransmitBlocking(tt::kOledI2cAddr, nullptr, 0, 10) != I2CHandle::Result::OK)
+            return false;
+    tt_oled_init(g_i2c_h, tt::kOledI2cAddr);
+    if(!oled_ok)
+        menu_init();
+    oled_ok      = true;
+    g_i2c_ok     = true;
+    g_oled_dirty = true;
+    return true;
+}
+
 extern "C" {
 
 int         app_focus(void)             { return g_focus; }
@@ -3853,7 +3877,8 @@ static void PrintFullReport()
     TtPrintLine("  [4] microSD    : CMD0=0x%02X %s · card-detect %s", g_sd_r1,
                  g_sd_ok ? "PASS" : (g_sd_r1 == 0x00 ? "MISO STUCK LOW" : "no card"),
                  g_sd_cd ? "HIGH" : "LOW");
-    TtPrintLine("  display        : %s", oled_ok ? "initialised" : "not running");
+    TtPrintLine("  display        : %s (runtime retries %lu)", oled_ok ? "initialised" : "not running -- retrying every 3 s",
+                (unsigned long)g_oled_retries);
     TtPrintLine("  [5] audio      : sr=%d blk=%lu cb=%lu clips=%lu dsp=%s",
                  (int)hw.AudioSampleRate(), (unsigned long)g_cb_size,
                  (unsigned long)g_cb_count, (unsigned long)g_clips,
@@ -4457,6 +4482,7 @@ int main(void)
     // HP amp re-check for the first seconds of play: if its rail/POR lagged the boot-time write, the
     // config is re-applied (and said so) instead of leaving the headphones silent. See HpAmpVerify.
     uint32_t hp_check_next = System::GetNow() + 500;
+    uint32_t oled_retry_next = System::GetNow() + 1000;
     int      hp_checks     = 6;
 
     while(true)
@@ -4469,6 +4495,15 @@ int main(void)
         uint32_t t = System::GetNow();
 
         CRUMB();
+        // display missing (warm reset left the RES-less OLED unreachable): keep trying, see OledRetry
+        if(!oled_ok && (int32_t)(t - oled_retry_next) >= 0)
+        {
+            oled_retry_next = t + 3000;
+            if(OledRetry())
+                TtPrintLine("  OLED back after %lu runtime retr%s", (unsigned long)g_oled_retries,
+                            g_oled_retries == 1 ? "y" : "ies");
+        }
+
         if(hp_checks > 0 && g_i2c_ok && (int32_t)(t - hp_check_next) >= 0)
         {
             hp_checks--;
