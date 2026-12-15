@@ -4924,7 +4924,22 @@ int main(void)
             // drain everything queued this pass, oldest first
             while(g_cmdq_r != g_cmdq_w)
             {
-                HandleCommand(g_cmdq[g_cmdq_r]);
+                // ⚠ "@<id> <cmd>" (studio, 2026-12-15): run <cmd>, then print "@<id> done" AFTER all of its
+                // output — the host's end-of-reply marker, so it sends one command at a time and knows
+                // exactly which lines answered it. "@<id> ack" is the host's probe (no output of its own).
+                // A line without '@' (a person typing) runs as always, no marker.
+                char* line = g_cmdq[g_cmdq_r];
+                if(line[0] == '@')
+                {
+                    char*         sp = strchr(line, ' ');
+                    unsigned long id = strtoul(line + 1, nullptr, 10);
+                    const char*   cmd = sp ? sp + 1 : "";
+                    if(strcmp(cmd, "ack") != 0 && cmd[0])
+                        HandleCommand(cmd);
+                    printf("@%lu done\n", id);
+                }
+                else
+                    HandleCommand(line);
                 g_cmdq_r = (g_cmdq_r + 1) % CMDQ_N;
             }
             static uint32_t drops_seen = 0;
