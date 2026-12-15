@@ -580,34 +580,50 @@ extern "C" void     tt_shim_gpio_put(uint32_t pin, int value);
 extern "C" void     tt_shim_gpio_pull_up(uint32_t pin);
 
 // ⚠ 600, not 96 (2026-12-15): `fput data <hex>` carries 256 file bytes as 512 hex chars per line.
-static char           g_cmd[600];
-static volatile int   g_cmd_len   = 0;
-static volatile bool  g_cmd_ready = false;
+// ⚠ COMMAND LINE QUEUE (2026-12-15). Was ONE line buffer: while a line waited for the main loop (a pass
+// can take ~28 ms during an OLED flush) every byte of the NEXT line was dropped silently — a studio slider
+// drag on top of its level poll lost commands, and a Save's card write could lose a line. Now CMDQ_N lines
+// queue (ISR fills slot g_cmdq_w, the foreground drains from g_cmdq_r); a full queue drops the line and
+// counts it (`!! cmd queue full` on the console).
+#define CMDQ_N 8
+static char          g_cmdq[CMDQ_N][600];
+static volatile int  g_cmdq_w    = 0; // slot being filled (ISR)
+static volatile int  g_cmdq_r    = 0; // next slot to run (foreground)
+static int           g_cmd_len   = 0; // ISR-only
+static volatile bool g_cmd_skip  = false; // queue full: discard the rest of this line
+static volatile uint32_t g_cmdq_drops = 0;
 
 static void UsbRx(uint8_t* buf, uint32_t* len)
 {
     for(uint32_t i = 0; i < *len; i++)
     {
-        char c = (char)buf[i];
+        char  c    = (char)buf[i];
+        char* line = g_cmdq[g_cmdq_w];
         if(c == '\r' || c == '\n')
         {
-            if(g_cmd_len > 0)
+            if(g_cmd_len > 0 && !g_cmd_skip)
             {
-                g_cmd[g_cmd_len] = 0;
-                g_cmd_ready      = true;
+                line[g_cmd_len] = 0;
+                const int next = (g_cmdq_w + 1) % CMDQ_N;
+                if(next == g_cmdq_r)
+                    g_cmdq_drops++; // full: the line is lost (counted)
+                else
+                    g_cmdq_w = next;
             }
+            g_cmd_len  = 0;
+            g_cmd_skip = false;
         }
         else if(c == '\b' || c == 0x7f)
         {
             // ⚠ Terminals send a backspace character; they do not edit the line for us. Without
             // this a corrected typo arrives WITH the erased text still in it -- seen 2026-09-06 as
             // "? '\bk stat'", which reads as a parser fault rather than as a stray keystroke.
-            if(g_cmd_len > 0 && !g_cmd_ready)
+            if(g_cmd_len > 0)
                 g_cmd_len--;
         }
-        else if(g_cmd_len < (int)sizeof(g_cmd) - 1 && !g_cmd_ready)
+        else if(g_cmd_len < (int)sizeof(g_cmdq[0]) - 1)
         {
-            g_cmd[g_cmd_len++] = c;
+            line[g_cmd_len++] = c;
         }
     }
 }
@@ -4903,11 +4919,20 @@ int main(void)
         // ⚠ Refill the backing ring from the foreground, never the audio callback: it reads the SD
         // card, which blocks. SERVICE_BUDGET_US caps how long it may spend per pass.
         CRUMB();
-        if(g_cmd_ready)
+        if(g_cmdq_r != g_cmdq_w)
         {
-            HandleCommand(g_cmd);
-            g_cmd_len   = 0;
-            g_cmd_ready = false;
+            // drain everything queued this pass, oldest first
+            while(g_cmdq_r != g_cmdq_w)
+            {
+                HandleCommand(g_cmdq[g_cmdq_r]);
+                g_cmdq_r = (g_cmdq_r + 1) % CMDQ_N;
+            }
+            static uint32_t drops_seen = 0;
+            if(g_cmdq_drops != drops_seen)
+            {
+                drops_seen = g_cmdq_drops;
+                printf("!! cmd queue full: %lu line(s) dropped\n", (unsigned long)drops_seen);
+            }
             // ⚠ Push the periodic summary out a full interval so it does not fire mid-command and
             // splice the 5 s heartbeat into the `dump`/tuning output you are reading (2026-09-27).
             last_report = System::GetNow();
