@@ -3325,7 +3325,7 @@ static void HandleCommand(const char* line)
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
         TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
-        TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; re-select that channel's preset");
+        TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
         TtPrintLine("  lplevel <0..2>    looper playback level");
         TtPrintLine("  tuner on|off      tuner");
         TtPrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row). ON refused unless CH B preset has phantom: on");
@@ -3905,8 +3905,8 @@ static void HandleCommand(const char* line)
     }
     if(strncmp(line, "preload", 7) == 0 && (line[7] == 0 || line[7] == ' '))
     {
-        const char c = line[7] ? line[8] : 'a';
-        PresetsReload((c == 'b' || c == 'B') ? CH_B : CH_A);
+        const char c = line[7] ? line[8] : 0;   // `preload` alone / `preload none`: re-read, re-select nothing
+        PresetsReload((c == 'a' || c == 'A') ? CH_A : (c == 'b' || c == 'B') ? CH_B : -1);
         return;
     }
     if(strncmp(line, "fsend ", 6) == 0)   // async file -> host (non-blocking, foreground-paced over CDC)
