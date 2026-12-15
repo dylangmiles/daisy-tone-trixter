@@ -3340,6 +3340,7 @@ static void HandleCommand(const char* line)
         TtPrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
+        TtPrintLine("  frm <path>        delete a card file under /tonetrix/ (studio Library)");
         TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
         TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
         TtPrintLine("  lplevel <0..2>    looper playback level");
@@ -3917,6 +3918,18 @@ static void HandleCommand(const char* line)
     if(strncmp(line, "fput ", 5) == 0)    // host -> card file write (studio Save), see FputCommand
     {
         FputCommand(line + 5);
+        return;
+    }
+    // frm <path> (2026-12-15): delete a file on the card — the studio's Library removes an IR this way.
+    // Same rule as fput: under /tonetrix/, no "..". Answers "frm ok <path>" / "frm err <reason>".
+    if(strncmp(line, "frm ", 4) == 0)
+    {
+        const char* path = line + 4;
+        if(strncmp(path, "/tonetrix/", 10) != 0 || strstr(path, "..")) { TtPrintLine("frm err path"); return; }
+        if(g_fput_open) { TtPrintLine("frm err busy"); return; }
+        const FRESULT fr = f_unlink(path);
+        if(fr == FR_OK || fr == FR_NO_FILE) TtPrintLine("frm ok %s", path); // already gone = the same outcome
+        else TtPrintLine("frm err %d", (int)fr);
         return;
     }
     if(strncmp(line, "preload", 7) == 0 && (line[7] == 0 || line[7] == ' '))
