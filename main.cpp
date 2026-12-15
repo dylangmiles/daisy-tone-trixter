@@ -579,34 +579,51 @@ extern "C" void     tt_shim_gpio_set_dir(uint32_t pin, int out);
 extern "C" void     tt_shim_gpio_put(uint32_t pin, int value);
 extern "C" void     tt_shim_gpio_pull_up(uint32_t pin);
 
-static char           g_cmd[96];
-static volatile int   g_cmd_len   = 0;
-static volatile bool  g_cmd_ready = false;
+// ⚠ 600, not 96 (2026-12-15): `fput data <hex>` carries 256 file bytes as 512 hex chars per line.
+// ⚠ COMMAND LINE QUEUE (2026-12-15). Was ONE line buffer: while a line waited for the main loop (a pass
+// can take ~28 ms during an OLED flush) every byte of the NEXT line was dropped silently — a studio slider
+// drag on top of its level poll lost commands, and a Save's card write could lose a line. Now CMDQ_N lines
+// queue (ISR fills slot g_cmdq_w, the foreground drains from g_cmdq_r); a full queue drops the line and
+// counts it (`!! cmd queue full` on the console).
+#define CMDQ_N 8
+static char          g_cmdq[CMDQ_N][600];
+static volatile int  g_cmdq_w    = 0; // slot being filled (ISR)
+static volatile int  g_cmdq_r    = 0; // next slot to run (foreground)
+static int           g_cmd_len   = 0; // ISR-only
+static volatile bool g_cmd_skip  = false; // queue full: discard the rest of this line
+static volatile uint32_t g_cmdq_drops = 0;
 
 static void UsbRx(uint8_t* buf, uint32_t* len)
 {
     for(uint32_t i = 0; i < *len; i++)
     {
-        char c = (char)buf[i];
+        char  c    = (char)buf[i];
+        char* line = g_cmdq[g_cmdq_w];
         if(c == '\r' || c == '\n')
         {
-            if(g_cmd_len > 0)
+            if(g_cmd_len > 0 && !g_cmd_skip)
             {
-                g_cmd[g_cmd_len] = 0;
-                g_cmd_ready      = true;
+                line[g_cmd_len] = 0;
+                const int next = (g_cmdq_w + 1) % CMDQ_N;
+                if(next == g_cmdq_r)
+                    g_cmdq_drops++; // full: the line is lost (counted)
+                else
+                    g_cmdq_w = next;
             }
+            g_cmd_len  = 0;
+            g_cmd_skip = false;
         }
         else if(c == '\b' || c == 0x7f)
         {
             // ⚠ Terminals send a backspace character; they do not edit the line for us. Without
             // this a corrected typo arrives WITH the erased text still in it -- seen 2026-09-06 as
             // "? '\bk stat'", which reads as a parser fault rather than as a stray keystroke.
-            if(g_cmd_len > 0 && !g_cmd_ready)
+            if(g_cmd_len > 0)
                 g_cmd_len--;
         }
-        else if(g_cmd_len < (int)sizeof(g_cmd) - 1 && !g_cmd_ready)
+        else if(g_cmd_len < (int)sizeof(g_cmdq[0]) - 1)
         {
-            g_cmd[g_cmd_len++] = c;
+            line[g_cmd_len++] = c;
         }
     }
 }
@@ -2590,6 +2607,129 @@ static void LoadBootPresets(void)
         ChanBOff();
 }
 
+// ---- Host -> card file write (`fput`), for the studio's Save (2026-12-15) ----------------------------------
+// The studio writes a preset straight to the card instead of a whole drive-mode Sync. Text lines only, each
+// answered before the host sends the next (the CDC RX holds ONE line -- see UsbRx -- so the host must wait):
+//     fput begin <path> <size>   -> "fput ok 0"            opens <path>.tmp (path must be under /tonetrix/)
+//     fput data <hex>            -> "fput ok <bytes>"      up to 256 bytes per line, appended + CRC'd
+//     fput end <crc32 hex>       -> "fput done <path>"     size + CRC checked, then tmp REPLACES <path>
+//     fput abort                 -> "fput aborted"
+// Any failure answers "fput err <reason>" and drops the tmp, so the old file is never half-written: the
+// rename is the only step that touches it. Foreground only (SD is bit-banged SPI, shared with the backing
+// ring + recorder, all foreground).
+static FIL      g_fput_fil;
+static bool     g_fput_open = false;
+static uint32_t g_fput_size = 0, g_fput_got = 0, g_fput_crc = 0xFFFFFFFFu;
+static char     g_fput_path[96], g_fput_tmp[104];
+
+static void FputDrop(void)
+{
+    if(g_fput_open) { f_close(&g_fput_fil); f_unlink(g_fput_tmp); }
+    g_fput_open = false;
+}
+
+static int HexNib(char c)
+{
+    if(c >= '0' && c <= '9') return c - '0';
+    if(c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if(c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void FputCommand(const char* a)
+{
+    if(strncmp(a, "begin ", 6) == 0)
+    {
+        FputDrop();
+        char     path[96];
+        unsigned long size = 0;
+        if(sscanf(a + 6, "%95s %lu", path, &size) != 2) { TtPrintLine("fput err usage"); return; }
+        if(!g_sd_mounted) { TtPrintLine("fput err no card"); return; }
+        if(strncmp(path, "/tonetrix/", 10) != 0 || strstr(path, "..")) { TtPrintLine("fput err path"); return; }
+        snprintf(g_fput_path, sizeof g_fput_path, "%s", path);
+        snprintf(g_fput_tmp, sizeof g_fput_tmp, "%s.tmp", path);
+        if(f_open(&g_fput_fil, g_fput_tmp, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK) { TtPrintLine("fput err open"); return; }
+        g_fput_open = true;
+        g_fput_size = (uint32_t)size;
+        g_fput_got  = 0;
+        g_fput_crc  = 0xFFFFFFFFu;
+        TtPrintLine("fput ok 0");
+        return;
+    }
+    if(strncmp(a, "data ", 5) == 0)
+    {
+        if(!g_fput_open) { TtPrintLine("fput err not open"); return; }
+        static uint8_t bin[256];
+        const char*    h = a + 5;
+        uint32_t       n = 0;
+        while(h[0] && h[1] && n < sizeof bin)
+        {
+            const int hi = HexNib(h[0]), lo = HexNib(h[1]);
+            if(hi < 0 || lo < 0) { FputDrop(); TtPrintLine("fput err hex"); return; }
+            bin[n++] = (uint8_t)(hi << 4 | lo);
+            h += 2;
+        }
+        if(g_fput_got + n > g_fput_size) { FputDrop(); TtPrintLine("fput err too long"); return; }
+        UINT bw = 0;
+        if(f_write(&g_fput_fil, bin, n, &bw) != FR_OK || bw != n) { FputDrop(); TtPrintLine("fput err write"); return; }
+        g_fput_crc = Crc32Update(g_fput_crc, bin, n);
+        g_fput_got += n;
+        TtPrintLine("fput ok %lu", (unsigned long)g_fput_got);
+        return;
+    }
+    if(strncmp(a, "end ", 4) == 0)
+    {
+        if(!g_fput_open) { TtPrintLine("fput err not open"); return; }
+        const uint32_t want = (uint32_t)strtoul(a + 4, nullptr, 16);
+        const uint32_t crc  = g_fput_crc ^ 0xFFFFFFFFu;
+        if(f_close(&g_fput_fil) != FR_OK) { g_fput_open = false; f_unlink(g_fput_tmp); TtPrintLine("fput err close"); return; }
+        g_fput_open = false;
+        if(g_fput_got != g_fput_size || crc != want)
+        {
+            f_unlink(g_fput_tmp);
+            TtPrintLine("fput err check %lu/%lu crc %08lx", (unsigned long)g_fput_got, (unsigned long)g_fput_size, (unsigned long)crc);
+            return;
+        }
+        f_unlink(g_fput_path);   // FR_NO_FILE for a new file is fine
+        if(f_rename(g_fput_tmp, g_fput_path) != FR_OK) { TtPrintLine("fput err rename"); return; }
+        TtPrintLine("fput done %s", g_fput_path);
+        return;
+    }
+    if(strcmp(a, "abort") == 0) { FputDrop(); TtPrintLine("fput aborted"); return; }
+    TtPrintLine("fput err usage");
+}
+
+// `preload [a|b]` (2026-12-15): re-read the card's presets/songs/IR list WITHOUT re-initialising the card or
+// jumping to the boot presets (ReloadCard does both). The named channel re-selects its preset by name, so the
+// just-saved values apply (and its IR reloads -- not audio-safe, the same as any preset switch); the other
+// channel keeps its live state and only re-finds its preset's (possibly moved) index.
+static void PresetsReload(int sel_ch)
+{
+    char keep[TT_N_CH][32];
+    for(int ch = 0; ch < TT_N_CH; ch++)
+        snprintf(keep[ch], sizeof keep[ch], "%s",
+                 (g_preset_count > 0 && g_preset_idx[ch] >= 0) ? dsp_chain_preset_name(g_preset_idx[ch]) : "");
+    CrashPhase(PH_CARD_RELOAD); WatchdogKick();
+    g_preset_count = 0;
+    if(tt_store_load())
+    {
+        const Preset* pr = tt_store_presets(&g_preset_count);
+        if(pr && g_preset_count > 0)
+            dsp_chain_install_presets(pr, g_preset_count);
+    }
+    IrScan();
+    for(int ch = 0; ch < TT_N_CH; ch++)
+    {
+        const int idx = keep[ch][0] ? dsp_chain_find_preset(keep[ch]) : -1;
+        if(ch == sel_ch && idx >= 0) SelectPreset(ch, idx);
+        else if(idx >= 0 || ch == CH_B) g_preset_idx[ch] = idx;
+    }
+    snprintf(g_sd_status, sizeof(g_sd_status), "%d preset(s), %d backing, %d IR",
+             g_preset_count, backing_count(), g_ir_file_count);
+    TtPrintLine("preload ok %d", g_preset_count);
+    g_oled_dirty = true;
+}
+
 static void ReloadCard(void)
 {
     CrashPhase(PH_CARD_RELOAD); WatchdogKick();      // full card reload blocks the foreground for a while
@@ -3200,6 +3340,8 @@ static void HandleCommand(const char* line)
         TtPrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
+        TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
+        TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
         TtPrintLine("  lplevel <0..2>    looper playback level");
         TtPrintLine("  tuner on|off      tuner");
         TtPrintLine("  phantom on|off    48 V, manual. Presets never turn it ON (they ask; arm here or menu 48V row). ON refused unless CH B preset has phantom: on");
@@ -3770,6 +3912,17 @@ static void HandleCommand(const char* line)
             System::DelayUs(2);
         }
         TtPrintLine("scktoggle done (D6 left low)");
+        return;
+    }
+    if(strncmp(line, "fput ", 5) == 0)    // host -> card file write (studio Save), see FputCommand
+    {
+        FputCommand(line + 5);
+        return;
+    }
+    if(strncmp(line, "preload", 7) == 0 && (line[7] == 0 || line[7] == ' '))
+    {
+        const char c = line[7] ? line[8] : 0;   // `preload` alone / `preload none`: re-read, re-select nothing
+        PresetsReload((c == 'a' || c == 'A') ? CH_A : (c == 'b' || c == 'B') ? CH_B : -1);
         return;
     }
     if(strncmp(line, "fsend ", 6) == 0)   // async file -> host (non-blocking, foreground-paced over CDC)
@@ -4766,11 +4919,35 @@ int main(void)
         // ⚠ Refill the backing ring from the foreground, never the audio callback: it reads the SD
         // card, which blocks. SERVICE_BUDGET_US caps how long it may spend per pass.
         CRUMB();
-        if(g_cmd_ready)
+        if(g_cmdq_r != g_cmdq_w)
         {
-            HandleCommand(g_cmd);
-            g_cmd_len   = 0;
-            g_cmd_ready = false;
+            // drain everything queued this pass, oldest first
+            while(g_cmdq_r != g_cmdq_w)
+            {
+                // ⚠ "@<id> <cmd>" (studio, 2026-12-15): run <cmd>, then print "@<id> done" AFTER all of its
+                // output — the host's end-of-reply marker, so it sends one command at a time and knows
+                // exactly which lines answered it. "@<id> ack" is the host's probe (no output of its own).
+                // A line without '@' (a person typing) runs as always, no marker.
+                char* line = g_cmdq[g_cmdq_r];
+                if(line[0] == '@')
+                {
+                    char*         sp = strchr(line, ' ');
+                    unsigned long id = strtoul(line + 1, nullptr, 10);
+                    const char*   cmd = sp ? sp + 1 : "";
+                    if(strcmp(cmd, "ack") != 0 && cmd[0])
+                        HandleCommand(cmd);
+                    printf("@%lu done\n", id);
+                }
+                else
+                    HandleCommand(line);
+                g_cmdq_r = (g_cmdq_r + 1) % CMDQ_N;
+            }
+            static uint32_t drops_seen = 0;
+            if(g_cmdq_drops != drops_seen)
+            {
+                drops_seen = g_cmdq_drops;
+                printf("!! cmd queue full: %lu line(s) dropped\n", (unsigned long)drops_seen);
+            }
             // ⚠ Push the periodic summary out a full interval so it does not fire mid-command and
             // splice the 5 s heartbeat into the `dump`/tuning output you are reading (2026-09-27).
             last_report = System::GetNow();

@@ -215,7 +215,7 @@ in.on: 1
 eq.on: 0
 comp.on: 1
 out.on: 1
-in.level: 0.75
+in.level: 0.72
 eq.lo: [285, 0.0]
 eq.mid: [570, 0.0, 1.0]
 eq.hi: [3050, 0.0]
