@@ -416,7 +416,7 @@ kind: off
 name: shure8700-vox
 kind: voice
 phantom: off            # DYNAMIC -- never phantom
-in.level: 1.8
+in.level: 1.84
 byp.level: 1.1          # engaged ≈ raw-mic RMS (measured 0.95); +1.3 dB by ear -- comp+reverb sound denser. Was 1.8 (= in.level): ~+5.7 dB jump
 eq.on: on
 eq.hp: 120              # plosives + handling noise (close mic)
@@ -431,6 +431,8 @@ reverb.on: on
 reverb: [0.55, 0.45, 0.25]
 out.on: on
 out.level: 1.0
+in.on: 1
+comp.auto: 0
 ---
 # nt1a-vox -- the Rode NT1-A (CONDENSER, needs 48V -- arm it: focus B, click-click) as a vocal mic.
 # ✅ 2026-12-09: TUNED at ~40 cm (the working distance: closer CLIPS the fixed +34 dB INA163 preamp -- 12k clipped
@@ -480,81 +482,3 @@ comp.on: on
 comp: [-14, 4.0, 2, 120, 6]
 out.on: on
 out.level: 1.0
-
----
-
-# studio mic-match IR: walden-match.wav (take 1796732585, made from walden); EQ off
-name: walden-match
-ir: walden-match.wav
-in.on: 1
-eq.on: 0
-comp.on: 1
-out.on: 1
-# ⚠ UNITY GAIN STAGING (2026-11-15) — the first preset on it. `ir.norm` normalises the IR to 0 dB in-band on
-# load (firmware measured walden-nt1a band-RMS 2.24 → ×0.446); `comp.auto` puts the comp on auto-makeup
-# (1/avg-GR, net-unity, the fixed comp makeup below is IGNORED). With both on, in/out/byp are REAL levels, no
-# longer IR/comp make-up. out.level = 1.88 MEASURED: at 1.80 the chain read WET-DRY = -0.36 dB over a 108 s
-# `levels` average, so the true in-band loss through this (normalised) IR + EQ + xfmr is ~5.5 dB; 1.88
-# (= 1.80·10^(0.36/20)) lands it on ~0.0 dB = unity. comp threshold -30 (was -28) — dialed for the squeeze on
-# the quieter normalised signal; the makeup field (5th) is 0 because `comp.auto` ignores it (1/avg-GR instead).
-ir.norm: 1
-comp.auto: 1
-in.level: 1.0
-eq.lo: [120, 0.0]
-eq.mid: [600, -3.5, 1.0]
-eq.hi: [3500, -1.0]
-comp: [-30, 3.0, 10, 400, 0]
-out.level: 1.78
-pga: 0
-# ⚠ Neve-style transformer saturation (xfmr, Daisy-only). Sits post-EQ / pre-comp. Adds low-order
-# harmonics weighted to the lows/low-mids for "1073" body and warmth -- it thickens, it does NOT
-# remove the 8-9k fizz (the `_Std` IR does that). Level-matched, so the A/B judges tone not loudness.
-# ⚠ EAR-GUESSED starting point copied from tanglewood-slide -- tune live over UART (xfmr.drive,
-# xfmr.mix, ...) or on the OLED (MAIN -> xfmr), then write the numbers back here.
-# xfmr: [drive_dB, tilt_dB, bias, hf_freq_Hz, hf_gain_dB, mix]  (mix 0 = OFF; keep drive <=6).
-xfmr.on: 1
-xfmr: [6, 4, 0.1, 10000, -1.5, 1.0]
-# ⚠ byp.level = 1.0 (true unity) under unity gain staging: engaged is now level-matched to dry BY
-# CONSTRUCTION (ir.norm + comp.auto + the levels above), so bypass needs no make-up. The old 1.6 was the
-# ear-derived make-up for the un-normalised IR + fixed comp makeup — both gone now.
-byp.level: 1.0
-bk.level: 1.00
-
----
-
-# studio mic-match IR: garrison-20261212T132557.wav (take 1797074757, made from garrison); EQ off
-name: garrison-20261212T132557
-# ⚠ MIN-PHASE (2026-11-27): garrison-match-mp.wav = the same match IR, minimum-phase. The linear-phase original
-# (garrison-match.wav, kept) peaks at 21.3 ms — measured dry→wet delay 21.33 ms on top of the pedal's 3 ms.
-# EQ re-fit vs the mic (take 1795775559, chain on): EQ off = 1.39 dB rms off the mic (classic 2.77); the best
-# fit only reaches 1.08 via a +9 dB 85 Hz shelf chasing a 79/99 Hz room mode → EQ stays OFF.
-ir: garrison-20261212T132557.wav
-ir.norm: 1
-in.on: 1
-eq.on: 1
-comp.on: 1
-out.on: 1
-in.level: 0.75
-eq.lo: [60, -9.0]
-eq.mid: [570, 0.0, 1.0]
-eq.hi: [3050, 0.0]
-# ⚠ COMP RE-TUNED vs the mic 2026-11-27 (take 1795776765): ratio 4 → 2.5 (loudness range 8.1 → 10.4 dB, mic
-# 12.3–12.9 — playing dynamics come through), attack 1 → 5 ms (more pick bite: attack peak over note
-# 10.8 → 11.9 dB, mic ~11). Makeup 16 → 14.5 takes back the +1.4 dB the gentler ratio added (wet peaked −0.2
-# dBFS). Crest (pedal ~24 vs mic ~15 dB) is the air smoothing the mic hears — NOT chased; a limiter would eat the bite.
-comp: [-28, 2.5, 5, 250, 14.5]
-# ⚠ GUITAR VOLUME 2026-11-27: backed off a touch below 3/4 for headroom. At 3/4 the pickup peaked ~−4.6 dBFS
-# and this preset's +4.5 dB put hard strums at 0.0 dBFS (3 clipped samples). Re-check `levels` / `clips` if it moves.
-# Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
-out.level: 0.31
-pga: 0
-# ⚠ byp.level 1.60 → 1.88 (2026-11-30): measured from Studio take 1795778216 (DRY vs WET, K-weighted integrated
-# loudness): engaged was +5.51 dB over bypass, so 1.60 left bypass ~1.4 dB QUIET. Soft playing +6.7, loud +4.7 dB
-# short-term (the comp) -- 1.88 is the integrated middle. ⚠ That take was mid-tuning on 27 Nov and may predate the
-# xfmr; if the A/B still feels off, re-measure from a fresh take (private/docs/debugging/slg110s_balance_2026-11-30/).
-byp.level: 1.88
-bk.level: 1.00
-xfmr.on: 1
-xfmr: [6.0, 4.0, 0.10, 10000, -1.5, 1.00]
-ir.dry: 0.00
-comp.auto: 0
