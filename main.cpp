@@ -3340,6 +3340,7 @@ static void HandleCommand(const char* line)
         TtPrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
+        TtPrintLine("  fsend abort       stop a file transfer to the host");
         TtPrintLine("  frm <path>        delete a card file under /tonetrix/ or /recordings/ (studio Library)");
         TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
         TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
@@ -3939,6 +3940,13 @@ static void HandleCommand(const char* line)
     {
         const char c = line[7] ? line[8] : 0;   // `preload` alone / `preload none`: re-read, re-select nothing
         PresetsReload((c == 'a' || c == 'A') ? CH_A : (c == 'b' || c == 'B') ? CH_B : -1);
+        return;
+    }
+    if(strcmp(line, "fsend abort") == 0)  // stop a transfer in flight (2026-12-15: a studio restart mid-download
+    {                                     // left the pedal streaming the rest of a take into the new session)
+        const bool was = g_fsend_active;
+        if(was) FsendFinish();
+        TtPrintLine("fsend aborted%s", was ? "" : " (none)");
         return;
     }
     if(strncmp(line, "fsend ", 6) == 0)   // async file -> host (non-blocking, foreground-paced over CDC)
