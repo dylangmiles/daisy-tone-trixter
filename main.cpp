@@ -2721,6 +2721,25 @@ static void PresetsReload(int sel_ch)
     for(int ch = 0; ch < TT_N_CH; ch++)
     {
         const int idx = keep[ch][0] ? dsp_chain_find_preset(keep[ch]) : -1;
+        if(keep[ch][0] && idx < 0 && g_preset_count > 0)
+        {
+            // the selected preset was deleted (studio Library, 2026-12-16): CH A falls back to `default`
+            // (else the first inst preset), CH B turns off -- never left on a stale index
+            if(ch == CH_A)
+            {
+                int d = dsp_chain_find_preset("default");
+                if(d < 0 || !dsp_chain_preset_fits(CH_A, d))
+                    for(d = 0; d < g_preset_count && !dsp_chain_preset_fits(CH_A, d); d++) {}
+                if(d < g_preset_count) SelectPreset(CH_A, d);
+                TtPrintLine("  a.preset \"%s\" is gone -- now %s", keep[ch], d < g_preset_count ? dsp_chain_preset_name(d) : "-");
+            }
+            else
+            {
+                ChanBOff();
+                TtPrintLine("  b.preset \"%s\" is gone -- CH B off", keep[ch]);
+            }
+            continue;
+        }
         if(ch == sel_ch && idx >= 0) SelectPreset(ch, idx);
         else if(idx >= 0 || ch == CH_B) g_preset_idx[ch] = idx;
     }
@@ -3340,6 +3359,9 @@ static void HandleCommand(const char* line)
         TtPrintLine("  sdscope           loop CMD0 ~8 s so SCK/MOSI/CS/MISO repeat for a scope (card in)");
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
+        TtPrintLine("  fsend abort       stop a file transfer to the host");
+        TtPrintLine("  irfiles           list /tonetrix/ir, one per line");
+        TtPrintLine("  frm <path>        delete a card file under /tonetrix/ or /recordings/ (studio Library)");
         TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
         TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
         TtPrintLine("  lplevel <0..2>    looper playback level");
@@ -3919,10 +3941,42 @@ static void HandleCommand(const char* line)
         FputCommand(line + 5);
         return;
     }
+    // frm <path> (2026-12-15): delete a file on the card — the studio's Library removes an IR or a take this way.
+    // Under /tonetrix/ or /recordings/, no "..". Answers "frm ok <path>" / "frm err <reason>".
+    if(strncmp(line, "frm ", 4) == 0)
+    {
+        const char* path = line + 4;
+        const bool rec = strncmp(path, "/recordings/", 12) == 0; // takes (studio Library → Recordings)
+        if((!rec && strncmp(path, "/tonetrix/", 10) != 0) || strstr(path, "..")) { TtPrintLine("frm err path"); return; }
+        if(g_fput_open) { TtPrintLine("frm err busy"); return; }
+        // never delete under an open file: THE take being recorded or played back (others are fine)
+        if(rec && recorder_active() && strcmp(recorder_path(), path) == 0) { TtPrintLine("frm err recording"); return; }
+        if(rec && takes_playing() >= 0 && strcmp(takes_path(takes_playing()), path) == 0) { TtPrintLine("frm err playing"); return; }
+        const bool bk = strncmp(path, "/tonetrix/backing/", 18) == 0;
+        if(bk && strcasecmp(backing_current_path(), path) == 0) { TtPrintLine("frm err playing"); return; }
+        const FRESULT fr = f_unlink(path);
+        if(bk && (fr == FR_OK || fr == FR_NO_FILE)) backing_scan(); // `bk` + songs see it gone at once
+        if(fr == FR_OK || fr == FR_NO_FILE) TtPrintLine("frm ok %s", path); // already gone = the same outcome
+        else TtPrintLine("frm err %d", (int)fr);
+        return;
+    }
     if(strncmp(line, "preload", 7) == 0 && (line[7] == 0 || line[7] == ' '))
     {
         const char c = line[7] ? line[8] : 0;   // `preload` alone / `preload none`: re-read, re-select nothing
         PresetsReload((c == 'a' || c == 'A') ? CH_A : (c == 'b' || c == 'B') ? CH_B : -1);
+        return;
+    }
+    if(strcmp(line, "irfiles") == 0)      // the whole /tonetrix/ir list, one per line (2026-12-16: the `irs`
+    {                                     // line caps at 128 B and dropped all but ~3 names)
+        TtPrintLine("irfiles %d", g_ir_file_count);
+        for(int i = 0; i < g_ir_file_count; i++) TtPrintLine("  %s", g_ir_files[i]);
+        return;
+    }
+    if(strcmp(line, "fsend abort") == 0)  // stop a transfer in flight (2026-12-15: a studio restart mid-download
+    {                                     // left the pedal streaming the rest of a take into the new session)
+        const bool was = g_fsend_active;
+        if(was) FsendFinish();
+        TtPrintLine("fsend aborted%s", was ? "" : " (none)");
         return;
     }
     if(strncmp(line, "fsend ", 6) == 0)   // async file -> host (non-blocking, foreground-paced over CDC)
