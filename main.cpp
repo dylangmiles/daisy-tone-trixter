@@ -2721,6 +2721,25 @@ static void PresetsReload(int sel_ch)
     for(int ch = 0; ch < TT_N_CH; ch++)
     {
         const int idx = keep[ch][0] ? dsp_chain_find_preset(keep[ch]) : -1;
+        if(keep[ch][0] && idx < 0 && g_preset_count > 0)
+        {
+            // the selected preset was deleted (studio Library, 2026-12-16): CH A falls back to `default`
+            // (else the first inst preset), CH B turns off -- never left on a stale index
+            if(ch == CH_A)
+            {
+                int d = dsp_chain_find_preset("default");
+                if(d < 0 || !dsp_chain_preset_fits(CH_A, d))
+                    for(d = 0; d < g_preset_count && !dsp_chain_preset_fits(CH_A, d); d++) {}
+                if(d < g_preset_count) SelectPreset(CH_A, d);
+                TtPrintLine("  a.preset \"%s\" is gone -- now %s", keep[ch], d < g_preset_count ? dsp_chain_preset_name(d) : "-");
+            }
+            else
+            {
+                ChanBOff();
+                TtPrintLine("  b.preset \"%s\" is gone -- CH B off", keep[ch]);
+            }
+            continue;
+        }
         if(ch == sel_ch && idx >= 0) SelectPreset(ch, idx);
         else if(idx >= 0 || ch == CH_B) g_preset_idx[ch] = idx;
     }
