@@ -3929,8 +3929,9 @@ static void HandleCommand(const char* line)
         const bool rec = strncmp(path, "/recordings/", 12) == 0; // takes (studio Library → Recordings)
         if((!rec && strncmp(path, "/tonetrix/", 10) != 0) || strstr(path, "..")) { TtPrintLine("frm err path"); return; }
         if(g_fput_open) { TtPrintLine("frm err busy"); return; }
-        // never delete under an open file: a take being recorded or played back
-        if(rec && (recorder_active() || takes_playing() >= 0)) { TtPrintLine("frm err busy"); return; }
+        // never delete under an open file: THE take being recorded or played back (others are fine)
+        if(rec && recorder_active() && strcmp(recorder_path(), path) == 0) { TtPrintLine("frm err recording"); return; }
+        if(rec && takes_playing() >= 0 && strcmp(takes_path(takes_playing()), path) == 0) { TtPrintLine("frm err playing"); return; }
         const FRESULT fr = f_unlink(path);
         if(fr == FR_OK || fr == FR_NO_FILE) TtPrintLine("frm ok %s", path); // already gone = the same outcome
         else TtPrintLine("frm err %d", (int)fr);
