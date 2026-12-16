@@ -3341,6 +3341,7 @@ static void HandleCommand(const char* line)
         TtPrintLine("  pindrive <n> <0|1> static push-pull drive of D<n>, held -- meter it (e.g. pindrive 6 1)");
         TtPrintLine("  fsend <path>      stream a file to the host (async, non-blocking; studio reassembles)");
         TtPrintLine("  fsend abort       stop a file transfer to the host");
+        TtPrintLine("  irfiles           list /tonetrix/ir, one per line");
         TtPrintLine("  frm <path>        delete a card file under /tonetrix/ or /recordings/ (studio Library)");
         TtPrintLine("  fput begin|data|end|abort   write a file to the card (studio Save; tmp + rename)");
         TtPrintLine("  preload [a|b]     re-read presets/songs/IRs; a|b re-selects that channel's preset");
@@ -3941,6 +3942,12 @@ static void HandleCommand(const char* line)
     {
         const char c = line[7] ? line[8] : 0;   // `preload` alone / `preload none`: re-read, re-select nothing
         PresetsReload((c == 'a' || c == 'A') ? CH_A : (c == 'b' || c == 'B') ? CH_B : -1);
+        return;
+    }
+    if(strcmp(line, "irfiles") == 0)      // the whole /tonetrix/ir list, one per line (2026-12-16: the `irs`
+    {                                     // line caps at 128 B and dropped all but ~3 names)
+        TtPrintLine("irfiles %d", g_ir_file_count);
+        for(int i = 0; i < g_ir_file_count; i++) TtPrintLine("  %s", g_ir_files[i]);
         return;
     }
     if(strcmp(line, "fsend abort") == 0)  // stop a transfer in flight (2026-12-15: a studio restart mid-download
