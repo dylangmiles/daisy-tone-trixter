@@ -3933,7 +3933,10 @@ static void HandleCommand(const char* line)
         // never delete under an open file: THE take being recorded or played back (others are fine)
         if(rec && recorder_active() && strcmp(recorder_path(), path) == 0) { TtPrintLine("frm err recording"); return; }
         if(rec && takes_playing() >= 0 && strcmp(takes_path(takes_playing()), path) == 0) { TtPrintLine("frm err playing"); return; }
+        const bool bk = strncmp(path, "/tonetrix/backing/", 18) == 0;
+        if(bk && strcasecmp(backing_current_path(), path) == 0) { TtPrintLine("frm err playing"); return; }
         const FRESULT fr = f_unlink(path);
+        if(bk && (fr == FR_OK || fr == FR_NO_FILE)) backing_scan(); // `bk` + songs see it gone at once
         if(fr == FR_OK || fr == FR_NO_FILE) TtPrintLine("frm ok %s", path); // already gone = the same outcome
         else TtPrintLine("frm err %d", (int)fr);
         return;

@@ -99,6 +99,9 @@ const char *backing_err_str(int c) {
 // ---------------------------------------------------------------- scanning
 
 void backing_scan(void) {
+    // a rescan while a track plays (studio deleted another one, 2026-12-16): keep s_cur on the SAME file
+    char playing[BACKING_NAME_LEN] = "";
+    if (s_playing && s_cur >= 0 && s_cur < s_count) strcpy(playing, s_files[s_cur].name);
     s_count = 0;
     DIR dir;
     if (f_opendir(&dir, "/tonetrix/backing") != FR_OK) return;
@@ -120,12 +123,17 @@ void backing_scan(void) {
     if (s_count >= BACKING_MAX_FILES && f_readdir(&dir, &fno) == FR_OK && fno.fname[0])
         printf("!! /tonetrix/backing has more than %d files -- the rest are NOT listed\n", BACKING_MAX_FILES);
     f_closedir(&dir);
+    if (playing[0]) {
+        s_cur = -1;
+        for (int k = 0; k < s_count; k++) if (strcmp(s_files[k].name, playing) == 0) { s_cur = k; break; }
+    }
 }
 
 int         backing_count(void)      { return s_count; }
 const char *backing_name(int i)      { return (i >= 0 && i < s_count) ? s_files[i].name : ""; }
 bool        backing_playing(void)    { return s_playing; }
 int         backing_current(void)    { return s_playing ? s_cur : -1; }
+const char *backing_current_path(void) { return (s_playing && s_cur >= 0 && s_cur < s_count) ? s_files[s_cur].path : ""; }
 float       backing_level(void)      { return s_level; }
 void        backing_set_level(float g) { s_level = g < 0.0f ? 0.0f : (g > 2.0f ? 2.0f : g); }
 

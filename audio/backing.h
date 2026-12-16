@@ -31,7 +31,8 @@ extern "C" {
 // Blocking — call at boot or from a UART/menu action, never mid-block.
 void        backing_scan(void);
 int         backing_count(void);
-const char *backing_name(int i);          // "" when out of range
+const char *backing_name(int i);
+const char *backing_current_path(void);   // "/tonetrix/backing/x.wav" while an indexed track plays, else ""          // "" when out of range
 
 // Start streaming file i (0..count-1), from the top. Returns 0 on success, or a
 // negative BACKING_ERR_*. Blocking (opens + parses the header + primes the ring).
