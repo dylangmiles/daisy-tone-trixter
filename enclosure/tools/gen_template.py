@@ -98,7 +98,7 @@ PAGE_W = 297.0                           # A4 LANDSCAPE
 PAGE_H = 210.0
 
 s = _hdr(PAGE_W, PAGE_H)
-s += _txt(MARGIN, 7,  "1590XX drilling template -- tape OUTSIDE, ink up, drill from outside -- PRINT AT 100%", 'ttl', 'start')
+s += _txt(MARGIN, 7,  "REV B · 1590XX drilling template -- tape OUTSIDE, ink up, drill from outside -- PRINT AT 100%", 'ttl', 'start')
 s += _txt(MARGIN, 11.5,"Fold each wall panel over its wall (jack columns project straight down). Register by the CENTRE crosshair (box diagonals). IN on the RIGHT, OUT on the LEFT. Confirm the 100 mm ruler before drilling.", 'note', 'start')
 
 # ============================================================ TOP FACE (player-natural) =========
@@ -113,7 +113,7 @@ s += _rect(ox, oy, BOX_W, BOX_D, stroke='#bbb', sw=0.3)
 cx, cy = BOX_W/2, BOX_D/2
 s += _line(TX(cx), FY_BASE, TX(cx), FF_PANEL_B, stroke='#09c', dash='5 2', sw=0.35)
 s += _line(ox - ext_off - 3, TY(cy), ox + BOX_W + ext_off + 3, TY(cy), stroke='#09c', dash='5 2', sw=0.35)
-s += _txt(ox + BOX_W + ext_off + 2, TY(cy)-1, "BOX CENTRE (align to the diagonals)", 'ctr', 'end')
+s += _txt(ox + BOX_W + ext_off + 2, TY(cy)+3.2, "BOX CENTRE (align to the diagonals)", 'ctr', 'end')
 
 # corner bosses (internal -- shown so you keep the board notches clear)
 for bx in (e.BOSS_IN, BOX_W - e.BOSS_IN):
@@ -137,7 +137,7 @@ s += _txt(TX(BOX_W/2), TY(e.FOOTSW[0][1])+7, f"footswitches O{e.FS_DIA:g} @ {e.F
 # LEDs
 for lx, ly in e.LEDS:
     s += _circ(TX(lx), TY(ly), e.LED_DIA) + _cross(TX(lx), TY(ly))
-s += _txt(TX(BOX_W/2), TY(e.LEDS[0][1])-4, "LED O3 x2 (shape-distinct)", 'dim')
+s += _txt(TX(BOX_W/2), TY(e.LEDS[0][1] - 3.6), "LED O3 x2 -- Rev B: solder direct, test-fit leads", 'dim')
 
 # OLED window (centred)
 oc_x, oc_y = e.OLED_CTR
@@ -163,9 +163,32 @@ hx, hy = e.OLED_HEADER
 s += _rect(TX(hx - e.OLED_HDR_W/2), TY(hy + e.OLED_HDR_H/2), e.OLED_HDR_W, e.OLED_HDR_H, stroke='#06c', dash='2 1', sw=0.3)
 s += _line(TX(hx), TY(hy), TX(oc_x), TY(oc_y), stroke='#06c', dash='1 1', sw=0.2)
 s += _txt(TX(hx), TY(hy) + 2.8, "OLED header (ghost)", 'ctr')
-# encoder (RIGHT of the OLED)
-s += _circ(TX(e.ENCODER[0]), TY(e.ENCODER[1]), e.ENC_DIA) + _cross(TX(e.ENCODER[0]), TY(e.ENCODER[1]))
-s += _txt(TX(e.ENCODER[0]), TY(e.ENCODER[1])-5, f"enc O{e.ENC_DIA:g}", 'dim')
+# encoder (RIGHT of the OLED) -- Rev B: SLOT elongated toward the FRONT (jacks-first insertion).
+# Solid O7 = shaft's FINAL position; dashed O7 = front end of the slot; solid stadium = slot outline.
+# Shape + dash style (not colour) separate final hole from slot end ([[user_colour_blind]]).
+ex, ey = e.ENCODER
+r, L = e.ENC_DIA / 2, e.ENC_SLOT_FWD
+sx, sy0, sy1 = TX(ex), TY(ey), TY(ey - L)            # sy1 is lower on the page (front)
+s += (f'<path d="M {sx-r:.2f} {sy0:.2f} A {r:.2f} {r:.2f} 0 0 1 {sx+r:.2f} {sy0:.2f} '
+      f'L {sx+r:.2f} {sy1:.2f} A {r:.2f} {r:.2f} 0 0 1 {sx-r:.2f} {sy1:.2f} Z" '
+      f'fill="none" stroke="#111" stroke-width="0.4"/>\n')
+s += _cross(sx, sy0) + _circ(sx, sy0, e.ENC_DIA, dash='')
+s += _cross(sx, sy1, 1.2) + _circ(sx, sy1, e.ENC_DIA, dash='1 1')
+s += _txt(sx, sy0 - 5, f"enc O{e.ENC_DIA:g} = shaft (final)", 'dim')
+s += _txt(sx + r + 1.2, (sy0 + sy1) / 2 + 1, f"SLOT {e.ENC_DIA:g}x{e.ENC_DIA + L:g}", 'dim', 'start')
+s += _txt(sx + r + 1.2, (sy0 + sy1) / 2 + 4, "toward FRONT -- file to fit", 'note', 'start')
+
+# Rev B CSS-8 standoff bases (H1/H2): NOT drilled -- 14 mm adhesive base on the top-face INNER surface.
+# Dash-dot square + label; transfer inside the box and keep the patch clean and flat for the tape.
+for ref, hx_, hy_ in e.STANDOFFS:
+    b = e.STANDOFF_BASE
+    s += _rect(TX(hx_ - b/2), TY(hy_ + b/2), b, b, stroke='#555', dash='3 1 0.6 1', sw=0.3)
+    s += _cross(TX(hx_), TY(hy_), 1.2, stroke='#555')
+    inward = 1 if hx_ < BOX_W/2 else -1               # label on the side facing the box centre
+    lx = TX(hx_ + inward * (b/2 + 1.0))
+    anc = 'start' if inward > 0 else 'end'
+    s += _txt(lx, TY(hy_) - 0.6, f"{ref} standoff base {b:g} sq", 'dim', anc)
+    s += _txt(lx, TY(hy_) + 2.6, "inside face, NO drill", 'dim', anc)
 
 # rear jacks: ticks where they exit the BACK WALL edge (top of the top view) -- align with the flap
 for ref, label, xc, size, kind, z in e.REAR:

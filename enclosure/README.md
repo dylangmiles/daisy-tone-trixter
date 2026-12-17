@@ -7,6 +7,16 @@ and the board cannot drift). Change a position once and re-render.
 Convention locked here: **INPUT on the RIGHT, OUTPUT on the LEFT** (signal R→L), encoder right of the
 centred screen.
 
+## Rev B changes (2026-12-17)
+- **Encoder hole → slot toward the FRONT** (`ENC_SLOT_FWD = 9.0`, slot 7×16). The board goes in jacks-first, so the
+  shaft starts forward by the K3599 barrel projection (8.92 mm) and slides back. Solid Ø7 = final shaft centre,
+  dashed Ø7 = slot end. Drill both and file the web only as far as the real fit needs. ⚠ Not yet measured on a Rev B
+  board with standoffs fitted.
+- **H1/H2 CSS-8 standoff bases** (14 mm square, dash-dot) marked on the top face at enc (125.5, 62) / (20, 71) —
+  **not drilled**; the adhesive base sticks to the top-face inner surface, so keep those patches clean and flat.
+- **LEDs:** same Ø3 holes; the 3 mm LEDs are soldered direct to the board (stock blocks too tall), leads set by test-fit.
+- All other panel positions re-checked against the Rev B board (SW1, D4/D5, J1/J2/J8) — unchanged.
+
 ## Tools (`tools/`)
 - `gen_template.py` — 1:1 **OUTSIDE drilling template** (box net: top face + rear-wall fold-up flap). → `out/drilling_template.svg`
 - `gen_side_elevation.py` — 1:1 **side elevation** (Z-stack of OLED/encoder/Seed/jack/cavity). → `out/side_elevation.svg`

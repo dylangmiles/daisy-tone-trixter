@@ -84,11 +84,27 @@ ENCODER    = (111.1, 85.5)                    # encoder SHAFT centre (moved back
                                               #   corner pin (61.41,63.0); the real shaft/bushing is the
                                               #   F.Fab circle at board (53.91,60.5) -> enc(111.1,85.5).
 ENC_DIA    = 7.0
+# ⚠ REV B (2026-12-17): the encoder hole is a SLOT elongated toward the FRONT. The board goes in JACKS-FIRST
+#   into the rear-wall holes, so it starts forward by the barrel projection and slides back -- the shaft
+#   must travel forward in its hole meanwhile (Rev A's O7 was hand-filed into a front slot to fit).
+#   Nominal travel = K3599 front-barrel projection past its body, 8.92 mm (electronics-inventory-private
+#   datasheets/K3599_TRS_6leg_MEASURED_reference.md #6) -> 9.0. Any tilt during insertion shortens it.
+#   ⚠ NOT YET MEASURED on a Rev B board with standoffs fitted: drill the O7 at the shaft centre and the
+#   O7 at the front end, and file the web only as far as the real fit needs.
+ENC_SLOT_FWD = 9.0                            # slot centre-to-centre run FORWARD (-Y) of the shaft centre
 FS_CTR     = 90.0
 FOOTSW     = [(BOX_W/2 - FS_CTR/2, 22.0), (BOX_W/2 + FS_CTR/2, 22.0)]   # 90 mm centres, up front (PANEL)
 FS_DIA     = 12.0
 LEDS       = [(55.0, 56.5), (83.0, 56.5)]     # status LED lens centres (board D4/D5), fwd of the screen
-LED_DIA    = 3.0
+LED_DIA    = 3.0                              # ⚠ REV B: 3 mm LEDs soldered DIRECT to the board (no block -- stock blocks
+                                              #   are too tall for the ~7 mm board->top-face gap); set the lead length
+                                              #   by test-fit against these holes once drilled.
+# REV B front-corner board mounts (H1/H2): Mantech CSS-8 snap standoffs, 14 mm square adhesive base stuck to
+# the TOP-FACE INNER surface, post snaps into the board's O3.0 NPTH. Synced from the Rev B board 2026-12-17:
+#   H1 kicad (39.5,37) -> enc (125.5,62) · H2 kicad (145,46) -> enc (20,71). Not drilled -- the template
+#   marks the base footprint so you can mark it inside (keep it clean and flat for the tape).
+STANDOFFS     = [("H1", 125.5, 62.0), ("H2", 20.0, 71.0)]
+STANDOFF_BASE = 14.0
 
 # Rear-wall holes, LEFT -> RIGHT: OUT, USB, DC, IN B, IN A  -- INPUT on the RIGHT.
 JACK_Y   = 102.9        # enclosure depth where the board-mounted jack bodies sit (barrel reaches wall)
