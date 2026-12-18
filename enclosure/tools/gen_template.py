@@ -209,12 +209,12 @@ for ref, label, xc, size, kind, z in e.REAR:
     if kind == "usb":            # legacy rectangular direct-port slot (unused since 2026-10-29)
         w, h = size
         s += _rect(TX(xc) - w/2, hy - h/2, w, h, sw=0.4)
-        s += _vtxt(TX(xc), hy - h/2 - 2.0, f"{label} {w:g}x{h:g}", 'dim')
+        s += _vtxt(TX(xc), hy + h/2 + 1.0, f"{label} {w:g}x{h:g}", 'dim')
     else:
         s += _circ(TX(xc), hy, size) + _cross(TX(xc), hy)
         if kind == "usbc":       # panel USB-C: dashed ghost = finished bezel OD (keep-clear vs neighbours)
             s += _circ(TX(xc), hy, e.USB_BEZEL_OD, stroke='#111', dash='1 1')
-            s += _vtxt(TX(xc), hy - size/2 - 2.0, f"{label} O{size:g} (bezel O{e.USB_BEZEL_OD:g})", 'dim')
+            s += _vtxt(TX(xc), hy + e.USB_BEZEL_OD/2 + 1.0, f"{label} O{size:g} (bezel O{e.USB_BEZEL_OD:g})", 'dim')
         elif kind == "combo":    # Neutrik D / Combo-A cut-out: O24 main hole + 2x M3 screws (mark from the part)
             # Bottom-mounted combo -> rotated 180 vs the datasheet -> LL+UR diagonal (player-natural):
             # LEFT screw is the LOW one (below the lid seam), RIGHT screw the HIGH one. ⚠ On this fold-up
@@ -224,9 +224,9 @@ for ref, label, xc, size, kind, z in e.REAR:
             for _dx in (-e.COMBO_SCREW_DX, e.COMBO_SCREW_DX):
                 _dy = -e.COMBO_SCREW_DY if _dx < 0 else e.COMBO_SCREW_DY
                 s += _circ(TX(xc + _dx), RY(z + _dy), e.COMBO_SCREW_D) + _cross(TX(xc + _dx), RY(z + _dy), 1.2)
-            s += _vtxt(TX(xc), hy - size/2 - 2.0, f"{label} combo O{size:g} + 2x M3", 'dim')
+            s += _vtxt(TX(xc), hy + size/2 + 3.0, f"{label} combo O{size:g} + 2x M3", 'dim')
         else:
-            s += _vtxt(TX(xc), hy - size/2 - 2.0, f"{label} O{size:g}", 'dim')
+            s += _vtxt(TX(xc), hy + size/2 + 1.0, f"{label} O{size:g}", 'dim')
 
 # ============================================================ LEFT WALL panel (fold-out, to the LEFT) =
 # From the top face's internal left edge (ox) OUTWARD to the left (matches the rear-wall fold):
