@@ -84,14 +84,15 @@ ENCODER    = (111.1, 85.5)                    # encoder SHAFT centre (moved back
                                               #   corner pin (61.41,63.0); the real shaft/bushing is the
                                               #   F.Fab circle at board (53.91,60.5) -> enc(111.1,85.5).
 ENC_DIA    = 7.0
+KNOB_DIA   = 24.5                             # encoder knob OD (measured 2026-12-18) -- must hide the slot
 # ⚠ REV B (2026-12-17): the encoder hole is a SLOT elongated toward the FRONT. The board goes in JACKS-FIRST
 #   into the rear-wall holes, so it starts forward by the barrel projection and slides back -- the shaft
 #   must travel forward in its hole meanwhile (Rev A's O7 was hand-filed into a front slot to fit).
-#   Nominal travel = K3599 front-barrel projection past its body, 8.92 mm (electronics-inventory-private
-#   datasheets/K3599_TRS_6leg_MEASURED_reference.md #6) -> 9.0. Any tilt during insertion shortens it.
-#   ⚠ NOT YET MEASURED on a Rev B board with standoffs fitted: drill the O7 at the shaft centre and the
-#   O7 at the front end, and file the web only as far as the real fit needs.
-ENC_SLOT_FWD = 9.0                            # slot centre-to-centre run FORWARD (-Y) of the shaft centre
+#   MEASURED 2026-12-18 on the Rev A unit: hand-filed slot 15 mm overall (= 8 mm travel) fits but is a bit
+#   sticky; the 24.5 mm knob just hides it (covers 12.25 from the shaft centre). Rev B: 15.5 overall
+#   (8.5 travel) -> front edge 12.0 from centre, still 0.25 under the knob. (Geometric nominal was the
+#   K3599 barrel projection 8.92 -> 16.4 overall, which would peek out past the knob.)
+ENC_SLOT_FWD = 8.5                            # slot centre-to-centre run FORWARD (-Y) of the shaft centre
 FS_CTR     = 90.0
 FOOTSW     = [(BOX_W/2 - FS_CTR/2, 22.0), (BOX_W/2 + FS_CTR/2, 22.0)]   # 90 mm centres, up front (PANEL)
 FS_DIA     = 12.0

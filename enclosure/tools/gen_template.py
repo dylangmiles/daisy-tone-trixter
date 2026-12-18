@@ -175,6 +175,10 @@ s += (f'<path d="M {sx-r:.2f} {sy0:.2f} A {r:.2f} {r:.2f} 0 0 1 {sx+r:.2f} {sy0:
 s += _cross(sx, sy0) + _circ(sx, sy0, e.ENC_DIA, dash='')
 s += _cross(sx, sy1, 1.2) + _circ(sx, sy1, e.ENC_DIA, dash='1 1')
 s += _txt(sx, sy0 - 5, f"enc O{e.ENC_DIA:g} = shaft (final)", 'dim')
+# knob ghost (dotted): the slot's front edge must stay hidden under the knob
+assert L + r <= e.KNOB_DIA / 2, f"slot front edge {L+r:g} mm pokes past the O{e.KNOB_DIA:g} knob"
+s += _circ(sx, sy0, e.KNOB_DIA, stroke='#777', dash='0.6 1.2')
+s += _txt(sx, sy0 + e.KNOB_DIA/2 + 3, f"knob O{e.KNOB_DIA:g} (hides slot)", 'dim')
 s += _txt(sx + r + 1.2, (sy0 + sy1) / 2 + 1, f"SLOT {e.ENC_DIA:g}x{e.ENC_DIA + L:g}", 'dim', 'start')
 s += _txt(sx + r + 1.2, (sy0 + sy1) / 2 + 4, "toward FRONT -- file to fit", 'note', 'start')
 

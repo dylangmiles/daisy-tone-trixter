@@ -47,16 +47,18 @@
 <rect x="117.33" y="126.53" width="10.00" height="2.60" fill="none" stroke="#06c" stroke-width="0.3" stroke-dasharray="2 1"/>
 <line x1="122.33" y1="127.83" x2="122.33" y2="90.33" stroke="#06c" stroke-width="0.2" stroke-dasharray="1 1"/>
 <text x="122.33" y="130.63" class="ctr" text-anchor="middle">OLED header (ghost)</text>
-<path d="M 160.93 90.33 A 3.50 3.50 0 0 1 167.93 90.33 L 167.93 99.33 A 3.50 3.50 0 0 1 160.93 99.33 Z" fill="none" stroke="#111" stroke-width="0.4"/>
+<path d="M 160.93 90.33 A 3.50 3.50 0 0 1 167.93 90.33 L 167.93 98.83 A 3.50 3.50 0 0 1 160.93 98.83 Z" fill="none" stroke="#111" stroke-width="0.4"/>
 <line x1="162.43" y1="90.33" x2="166.43" y2="90.33" stroke="#111" stroke-width="0.2"/>
 <line x1="164.43" y1="88.33" x2="164.43" y2="92.33" stroke="#111" stroke-width="0.2"/>
 <circle cx="164.43" cy="90.33" r="3.50" fill="none" stroke="#111" stroke-width="0.3"/>
-<line x1="163.23" y1="99.33" x2="165.63" y2="99.33" stroke="#111" stroke-width="0.2"/>
-<line x1="164.43" y1="98.13" x2="164.43" y2="100.53" stroke="#111" stroke-width="0.2"/>
-<circle cx="164.43" cy="99.33" r="3.50" fill="none" stroke="#111" stroke-width="0.3" stroke-dasharray="1 1"/>
+<line x1="163.23" y1="98.83" x2="165.63" y2="98.83" stroke="#111" stroke-width="0.2"/>
+<line x1="164.43" y1="97.63" x2="164.43" y2="100.03" stroke="#111" stroke-width="0.2"/>
+<circle cx="164.43" cy="98.83" r="3.50" fill="none" stroke="#111" stroke-width="0.3" stroke-dasharray="1 1"/>
 <text x="164.43" y="85.33" class="dim" text-anchor="middle">enc O7 = shaft (final)</text>
-<text x="169.13" y="95.83" class="dim" text-anchor="start">SLOT 7x16</text>
-<text x="169.13" y="98.83" class="note" text-anchor="start">toward FRONT -- file to fit</text>
+<circle cx="164.43" cy="90.33" r="12.25" fill="none" stroke="#777" stroke-width="0.3" stroke-dasharray="0.6 1.2"/>
+<text x="164.43" y="105.58" class="dim" text-anchor="middle">knob O24.5 (hides slot)</text>
+<text x="169.13" y="95.58" class="dim" text-anchor="start">SLOT 7x15.5</text>
+<text x="169.13" y="98.58" class="note" text-anchor="start">toward FRONT -- file to fit</text>
 <rect x="171.83" y="106.83" width="14.00" height="14.00" fill="none" stroke="#555" stroke-width="0.3" stroke-dasharray="3 1 0.6 1"/>
 <line x1="177.63" y1="113.83" x2="180.03" y2="113.83" stroke="#555" stroke-width="0.2"/>
 <line x1="178.83" y1="112.63" x2="178.83" y2="115.03" stroke="#555" stroke-width="0.2"/>
