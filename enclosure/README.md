@@ -20,20 +20,24 @@ centred screen.
 ## Tools (`tools/`)
 - `gen_template.py` — 1:1 **OUTSIDE drilling template** (box net: top face + rear-wall fold-up flap). → `out/drilling_template.svg`
 - `gen_side_elevation.py` — 1:1 **side elevation** (Z-stack of OLED/encoder/Seed/jack/cavity). → `out/side_elevation.svg`
+- `gen_rear_wall_template.py` — 1:1 **rear-wall fit template** seen from behind (jack row + IN B combo vs the lid floors). → `out/rear_wall_xlr_template.svg`
 - `gen_place.py` — ⚠ **dead** (old auto-placer; board placement is hand-tuned in pcbnew). Needs KiCad's `pcbnew`.
 
 ## Regenerate
 ```sh
 python3 tools/gen_template.py
 python3 tools/gen_side_elevation.py
-# SVG -> PDF (1:1) + PNG preview:
-rsvg-convert -f pdf out/drilling_template.svg -o out/drilling_template.pdf
-rsvg-convert -f png -w 2000 -b white out/drilling_template.svg -o out/drilling_template_preview.png
-rsvg-convert -f pdf out/side_elevation.svg -o out/side_elevation.pdf
-rsvg-convert -f png -w 1800 -b white out/side_elevation.svg -o out/side_elevation_preview.png
+python3 tools/gen_rear_wall_template.py
+# SVG -> PDF (1:1, print this) + PNG preview:
+for n in drilling_template side_elevation rear_wall_xlr_template; do
+  rsvg-convert -f pdf out/$n.svg -o out/$n.pdf
+  rsvg-convert -f png -w 2000 -b white out/$n.svg -o out/${n}_preview.png
+done
 ```
 ⚠ Print the template at **100% / actual size** and confirm the 100 mm ruler reads 100.0 before drilling.
 
 ## Outputs (`out/`)
-- `drilling_template.{svg,pdf,png}` — the panel drilling template (tape outside, ink up, drill from outside; register by the box centre — mark the diagonals).
-- `side_elevation.{svg,pdf,png}` — the Z-stack side view.
+Each drawing is `<name>.svg` (source) + `<name>.pdf` (print at 100%) + `<name>_preview.png` (quick look).
+- `drilling_template` — the panel drilling template (tape outside, ink up, drill from outside; register by the box centre — mark the diagonals).
+- `side_elevation` — the Z-stack side view.
+- `rear_wall_xlr_template` — the rear wall seen from behind, with the combo barrel vs the lid floors.
