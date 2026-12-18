@@ -17,8 +17,14 @@ centred screen.
 - **LEDs:** same Ø3 holes; the 3 mm LEDs are soldered direct to the board (stock blocks too tall), leads set by test-fit.
 - All other panel positions re-checked against the Rev B board (SW1, D4/D5, J1/J2/J8) — unchanged.
 
+## Chassis ground screw (2026-12-18)
+- **Right side wall**, beside IN A, under the board: O3.2 at y=95, z=12 (`enclosure.RIGHT`), drawn on a new
+  fold-out right-wall panel. M3x8 + star washer + ring lug + nut; wire to the input-jack sleeve / board GND.
+- On the **body**, not the bottom lid, so the lid opens without unplugging. Paint the outside only; keep the lid's
+  mating rim and screw bosses bare so the lid bonds. Scrape bare metal under the lug; check the battery box by eye.
+
 ## Tools (`tools/`)
-- `gen_template.py` — 1:1 **OUTSIDE drilling template** (box net: top face + rear-wall fold-up flap). → `out/drilling_template.svg`
+- `gen_template.py` — 1:1 **OUTSIDE drilling template** (box net: top face + rear/left/right wall flaps). → `out/drilling_template.svg`
 - `gen_side_elevation.py` — 1:1 **side elevation** (Z-stack of OLED/encoder/Seed/jack/cavity). → `out/side_elevation.svg`
 - `gen_rear_wall_template.py` — 1:1 **rear-wall fit template** seen from behind (jack row + IN B combo vs the lid floors). → `out/rear_wall_xlr_template.svg`
 - `gen_place.py` — ⚠ **dead** (old auto-placer; board placement is hand-tuned in pcbnew). Needs KiCad's `pcbnew`.

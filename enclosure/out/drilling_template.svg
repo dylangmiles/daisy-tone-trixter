@@ -110,6 +110,17 @@
 <line x1="30.20" y1="91.83" x2="34.20" y2="91.83" stroke="#111" stroke-width="0.2"/>
 <line x1="32.20" y1="89.83" x2="32.20" y2="93.83" stroke="#111" stroke-width="0.2"/>
 <text x="32.20" y="86.23" class="dim" text-anchor="middle">HP O8 (z=16.5)</text>
+<rect x="191.33" y="61.83" width="2.30" height="114.00" fill="none" stroke="#999" stroke-width="0.3"/>
+<rect x="193.63" y="61.83" width="2.33" height="114.00" fill="none" stroke="#999" stroke-width="0.3"/>
+<rect x="195.96" y="61.83" width="33.00" height="114.00" fill="none" stroke="#111" stroke-width="0.6"/>
+<line x1="193.63" y1="61.83" x2="193.63" y2="175.83" stroke="#06c" stroke-width="0.6" stroke-dasharray="5 2"/>
+<line x1="193.63" y1="80.83" x2="216.96" y2="80.83" stroke="#bbb" stroke-width="0.2" stroke-dasharray="2 2"/>
+<circle cx="216.96" cy="80.83" r="1.60" fill="none" stroke="#111" stroke-width="0.3"/>
+<line x1="215.46" y1="80.83" x2="218.46" y2="80.83" stroke="#111" stroke-width="0.2"/>
+<line x1="216.96" y1="79.33" x2="216.96" y2="82.33" stroke="#111" stroke-width="0.2"/>
+<text x="216.96" y="74.63" class="dim" text-anchor="middle">GND screw O3.2</text>
+<text x="216.96" y="77.63" class="dim" text-anchor="middle">M3x8 + lug (z=12)</text>
+<text x="216.96" y="85.83" class="dim" text-anchor="middle">scrape bare inside</text>
 <rect x="53.33" y="178.33" width="138.00" height="2.33" fill="none" stroke="#999" stroke-width="0.3"/>
 <rect x="53.33" y="180.66" width="138.00" height="10.00" fill="none" stroke="#111" stroke-width="0.6"/>
 <line x1="53.33" y1="202.66" x2="153.33" y2="202.66" stroke="#111" stroke-width="0.4"/>

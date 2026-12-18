@@ -246,6 +246,26 @@ for ref, label, yc, dia, kind, z in e.LEFT:
     s += _circ(hx2, hy2, dia) + _cross(hx2, hy2)
     s += _txt(hx2, hy2 - dia/2 - 1.6, f"{label} O{dia:g} (z={z:g})", 'dim')
 
+# ============================================================ RIGHT WALL panel (fold-out, to the RIGHT) =
+# Mirror of the left wall: [inside wall @ ox+BOX_W] -> WALL_SIDE -> FOLD (outside wall) -> WALL_TOP band
+#   -> right wall PANEL (CAVITY_H) -> LID SEAM (rightmost). Carries the chassis-ground screw.
+RW_IN   = ox + BOX_W
+RW_FOLD = RW_IN + WALL_SIDE                 # outside wall face = the fold line (external right edge)
+RW_BAND = RW_FOLD + WALL_TOP                # outer edge of the top-face band (= top edge of the right wall)
+RXS     = RW_BAND + CAVITY_H                # right-wall panel lid seam (rightmost)
+def RX(z): return RXS - z                   # z up from the lid seam toward the fold
+s += _rect(RW_IN, oy, WALL_SIDE, BOX_D, stroke='#999', sw=0.3)
+s += _rect(RW_FOLD, oy, WALL_TOP, BOX_D, stroke='#999', sw=0.3)
+s += _rect(RW_BAND, oy, CAVITY_H, BOX_D, sw=0.6)
+s += _line(RW_FOLD, oy, RW_FOLD, oy + BOX_D, stroke='#06c', dash='5 2', sw=0.6)
+for ref, label, yc, dia, kind, z in e.RIGHT:
+    hx2, hy2 = RX(z), TY(yc)
+    s += _line(RW_FOLD, hy2, hx2, hy2, stroke='#bbb', dash='2 2', sw=0.2)
+    s += _circ(hx2, hy2, dia) + _cross(hx2, hy2, 1.5)
+    s += _txt(hx2, hy2 - dia/2 - 4.6, f"{label} screw O{dia:g}", 'dim')
+    s += _txt(hx2, hy2 - dia/2 - 1.6, f"M3x8 + lug (z={z:g})", 'dim')
+    s += _txt(hx2, hy2 + dia/2 + 3.4, "scrape bare inside", 'dim')
+
 # ============================================================ FRONT WALL -> registration TAB (below) ==
 s += _rect(ox, FF_FOLD, BOX_W, WALL_TOP, stroke='#999', sw=0.3)        # top-face-thickness band
 s += _rect(ox, FF_PANEL_T, BOX_W, FRONT_TAB, sw=0.6)                   # the front registration TAB
