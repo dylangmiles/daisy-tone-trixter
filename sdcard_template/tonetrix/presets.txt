@@ -196,20 +196,15 @@ bk.level: 1.00
 
 ---
 
-# garrison — ✅ CHOSEN 2026-11-27 (Thornton) over garrison-classic by ear A/B, level-matched. The
-# studio-built MIC-MATCH body IR (mic ÷ raw pickup, take tonetrix-*-1795764672, NT1-A ~20 cm off the
-# soundhole, guitar preamp at 3/4 — pickup peaks ~0 dBFS there, back off a hair if `clips` counts).
-# IR file keeps the name garrison-match.wav. EQ is OFF on purpose: the old EQ was fitted to pull garrison.wav toward the mic, and
-# the match IR already contains that correction — keeping it would apply it twice. Comp/levels copied
-# from garrison so the IR (+EQ) is the only difference. ir.norm 1 (match IR is level-free) — ⚠ trim
-# out.level with `levels` until it matches garrison BEFORE judging by ear. Then re-fit EQ vs the mic
-# (tune_preset.py, cut-preferring) starting from flat.
-# studio mic-match IR: garrison-20261219T163650.wav (take 20261219T163650); EQ off
+# garrison — ✅ CURRENT 2026-12-19 (Rev B board #1): studio MIC-MATCH body IR from take 20261219T163650
+# (NT1-A ~20 cm, R39 = 1k mic gain; mic clean at that distance), minimum-phase, ir.norm 1. **EQ ON on purpose:**
+# Studio Fit EQ (residual fit of the mic vs pickup⊛IR) — lo −9 dB @ 65 Hz, mid −1 dB @ 600 Hz, hi −0.5 dB.
+# out.level 0.33 set by Studio Match (level vs bypass). Builder: "sounds great".
+# History: 2026-11-27 garrison-match-mp.wav (take 1795764672) was chosen over garrison-classic by ear; that IR
+# ran EQ OFF (the best fit only reached 1.08 dB rms via a +9 dB 85 Hz shelf chasing a 79/99 Hz room mode),
+# out.level 0.63. Its files (garrison-match.wav linear-phase, garrison-match-mp.wav) are kept on the card.
+# studio mic-match IR: garrison-20261219T163650.wav (take 20261219T163650); Fit EQ on
 name: garrison
-# ⚠ MIN-PHASE (2026-11-27): garrison-match-mp.wav = the same match IR, minimum-phase. The linear-phase original
-# (garrison-match.wav, kept) peaks at 21.3 ms — measured dry→wet delay 21.33 ms on top of the pedal's 3 ms.
-# EQ re-fit vs the mic (take 1795775559, chain on): EQ off = 1.39 dB rms off the mic (classic 2.77); the best
-# fit only reaches 1.08 via a +9 dB 85 Hz shelf chasing a 79/99 Hz room mode → EQ stays OFF.
 ir: garrison-20261219T163650.wav
 ir.norm: 1
 in.on: 1
@@ -227,7 +222,7 @@ eq.hi: [2700, -0.5]
 comp: [-28, 2.5, 5, 250, 14.5]
 # ⚠ GUITAR VOLUME 2026-11-27: backed off a touch below 3/4 for headroom. At 3/4 the pickup peaked ~−4.6 dBFS
 # and this preset's +4.5 dB put hard strums at 0.0 dBFS (3 clipped samples). Re-check `levels` / `clips` if it moves.
-# Level-matched to `garrison` with `levels` 2026-11-27 (0.45 → +2.4 dB → 0.59 read 0.6 dB low → 0.63).
+# 2026-12-19: out.level 0.33 from Studio Match with the new IR + Fit EQ (was 0.63 with garrison-match-mp.wav, EQ off).
 out.level: 0.33
 pga: 0
 # ⚠ byp.level 1.60 → 1.88 (2026-11-30): measured from Studio take 1795778216 (DRY vs WET, K-weighted integrated
