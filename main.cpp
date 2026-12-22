@@ -826,6 +826,13 @@ static volatile bool     g_clip_recent = false;   // sticky until the splash sho
 static volatile float    g_b_pk_hold      = 0.f;  // read-and-reset by the home screen
 static volatile uint32_t g_b_clips        = 0;
 static volatile bool     g_b_clip_recent  = false;
+// ⚠ PHANTOM SETTLE MUTE (2026-12-19, builder): switching 48 V on (or off) charges the phantom feed + INA163
+// coupling caps and the preamp swings rail to rail for a moment -- a loud pop on MAIN / headphones and ~1.2k
+// clipped CH B samples (bench 2026-12-17). PhantomSet() arms this; the callback holds the OUTPUT silent, then
+// fades back in, and does not count CH B clips meanwhile. USB capture (DRY/WET) stays raw -- honest data.
+static constexpr int32_t kPhantomMuteSamples = 72000;  // 1.5 s at 48 kHz: ~5 tau of the phantom RC + boost soft-start
+static constexpr int32_t kPhantomFadeSamples = 2400;   // last 50 ms of it = linear fade back in
+static volatile int32_t  g_settle_mute    = 0;       // samples of mute left; written by PhantomSet, counted down in the callback
 
 // ⚠ CH B LEVELS (2026-12-07, builder): no board strip any more. b.trim / b.mix (ex ch2gain / ch2mon) were
 // DROPPED -- CH B is in.level -> chain -> out.level -> MAIN at unity, exactly like CH A, so every level
@@ -894,7 +901,7 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
         g_chb[i] = reamp_on ? (in[1][i] * live_g + g_reamp_buf_b[i] * reamp_g) : in[1][i];
         if(a2 > ch2pk)
             ch2pk = a2;
-        if(a2 >= 0.99f)
+        if(a2 >= 0.99f && g_settle_mute <= 0)  // phantom switch-on burst is not a playing clip
         {
             g_b_clips++;
             g_b_clip_recent = true;
@@ -999,6 +1006,23 @@ static void AudioCb(AudioHandle::InputBuffer in, AudioHandle::OutputBuffer out, 
     if(g_tuner_on)
         for(size_t i = 0; i < size; i++)
             g_work[i] = 0.f;
+
+    // PHANTOM SETTLE MUTE: silent while the 48 V feed settles, then a short linear fade back in.
+    {
+        int32_t m = g_settle_mute;
+        if(m > 0)
+        {
+            for(size_t i = 0; i < size; i++)
+            {
+                const float g = (m > kPhantomFadeSamples) ? 0.f
+                                : (m > 0 ? 1.f - (float)m / (float)kPhantomFadeSamples : 1.f);
+                g_work[i] *= g;
+                if(m > 0)
+                    m--;
+            }
+            g_settle_mute = m;
+        }
+    }
 
     float opk = 0.f;
     for(size_t i = 0; i < size; i++)
@@ -1266,7 +1290,11 @@ static bool PhantomSet(bool on)
         return false;
     }
     if(on != g_phantom_on)
+    {
         TtPrintLine("  phantom 48V -> %s", on ? "ON  (condenser only -- NO dynamic/ribbon mic!)" : "off");
+        if(g_phantom_ready)
+            g_settle_mute = kPhantomMuteSamples;   // mute the output BEFORE the GPIO moves (no pop on MAIN/HP)
+    }
     g_phantom_on = on;
     if(g_phantom_ready)
         g_phantom_en.Write(on);
