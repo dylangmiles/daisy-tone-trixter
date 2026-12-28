@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""gen_logo_sticker.py -- Tone Trixie logo: transparent PNGs + a DOMED-STICKER print file.
+
+Source: enclosure/paint/tone-trixie-stencil.jpeg (black ink on white, 2240x1850 @ 300 dpi).
+
+Outputs (enclosure/paint/):
+  tone-trixie-logo.png            black ink, transparent background (anti-aliased)
+  tone-trixie-logo-colour.png     two-colour, transparent: T stroke RED, ONE + RIXIE DARK
+  tone-trixie-sticker.svg / .pdf  print file for the doming shop, 1:1 in mm:
+                                    layer "background" = white vinyl inside the cut line
+                                    layers "red" / "dark" = the ink, as vector paths
+                                    layer "CutContour"  = magenta 0.25 pt hairline = the cut (NOT printed)
+  tone-trixie-sticker-preview.png  quick look
+
+Colour split (by connected ink piece, see DARK_IDS): the one big stroke -- crossbar, S-swoop, note-head
+loop, its drips and splash dots -- is the T (RED). The letters O N E and R I X I E, the dash over the last
+E and the two dots beside the E's are DARK.
+
+Needs numpy + Pillow (Homebrew python3.10 has both) and ImageMagick `magick` (labels + morphology), and
+rsvg-convert for the PDF/preview. No scipy: contours are traced here with marching squares.
+  python3.10 enclosure/tools/gen_logo_sticker.py [--width-mm 55]
+"""
+import argparse, os, subprocess, tempfile
+import numpy as np
+from PIL import Image
+
+HERE  = os.path.dirname(os.path.abspath(__file__))
+PAINT = os.path.join(HERE, "..", "paint")
+SRC   = os.path.join(PAINT, "tone-trixie-stencil.jpeg")
+
+RED  = "#C8102E"     # "nail-polish red"  ~ Pantone 186 C
+DARK = "#1F3A2D"     # very dark green    ~ Pantone 5535 C (swap for #111111 for black)
+CUT  = "#FF00FF"     # CutContour hairline (spot colour by convention, never printed)
+
+# ImageMagick connected-component ids (8-connected, threshold 50%) that are the LETTERS.
+#   ONE  : O quarters 7 8 9 10 · N 6 · E 5 · dot right of E 12
+#   RIXIE: R 18+19 · I 17 · X 20 · I 21 · E 14 · dash over E 16 · dot after E 24
+DARK_IDS = {5, 6, 7, 8, 9, 10, 12, 14, 16, 17, 18, 19, 20, 21, 24}
+
+CLOSE_MM  = 6.0      # merge splash dots + round the inner corners of the cut outline
+OFFSET_MM = 2.0      # white border from the ink out to the cut line
+
+
+def magick(*args):
+    subprocess.run(["magick", *args], check=True, capture_output=True)
+
+
+def labels_of(mask_png, tmp):
+    out = os.path.join(tmp, "labels.png")
+    magick(mask_png, "-define", "connected-components:area-threshold=0",
+           "-define", "connected-components:verbose=true",
+           "-connected-components", "8", "-depth", "16", out)
+    return np.array(Image.open(out)).astype(np.int32)
+
+
+def morph(mask, op, radius, tmp, name):
+    """Binary morphology through ImageMagick (fast disk kernels). mask: bool array."""
+    a = os.path.join(tmp, name + "_in.png"); b = os.path.join(tmp, name + "_out.png")
+    Image.fromarray((mask * 255).astype(np.uint8)).save(a)
+    magick(a, "-morphology", op, f"Disk:{radius:.1f}", b)
+    return np.array(Image.open(b).convert("L")) > 127
+
+
+def fill_holes(mask, tmp):
+    """Fill enclosed background: flood the outside from a padded corner."""
+    a = os.path.join(tmp, "fh_in.png"); b = os.path.join(tmp, "fh_out.png")
+    pad = np.pad(mask, 2)
+    Image.fromarray((pad * 255).astype(np.uint8)).save(a)
+    magick(a, "-fill", "red", "-draw", "color 0,0 floodfill", b)
+    rgb = np.array(Image.open(b).convert("RGB"))
+    outside = (rgb[..., 0] > 200) & (rgb[..., 1] < 60)
+    return (~outside)[2:-2, 2:-2]
+
+
+# ---------------------------------------------------------------- marching squares -> closed loops
+def trace(field, level=0.5):
+    """Iso-contours of a 2-D float field as closed polylines (pixel coords, x right / y down)."""
+    f = np.pad(field.astype(np.float64), 1)          # pad with 0 so every contour closes
+    tl, tr, br, bl = f[:-1, :-1], f[:-1, 1:], f[1:, 1:], f[1:, :-1]
+    case = ((tl > level) << 3) | ((tr > level) << 2) | ((br > level) << 1) | (bl > level)
+    ys, xs = np.nonzero((case != 0) & (case != 15))
+
+    def interp(a, b):
+        d = b - a
+        return np.where(np.abs(d) < 1e-12, 0.5, (level - a) / np.where(d == 0, 1, d))
+
+    # edge points: T(op), R(ight), B(ottom), L(eft) -- in padded coords, then shift back by -1
+    pts = {}
+    def edge(e, y, x):
+        if e == 'T': t = interp(tl[y, x], tr[y, x]); return (x + t, y)
+        if e == 'R': t = interp(tr[y, x], br[y, x]); return (x + 1, y + t)
+        if e == 'B': t = interp(bl[y, x], br[y, x]); return (x + t, y + 1)
+        t = interp(tl[y, x], bl[y, x]); return (x, y + t)
+    # segment table: oriented so that "inside" (> level) is on the LEFT going along
+    table = {1: [('L', 'B')], 2: [('B', 'R')], 3: [('L', 'R')], 4: [('R', 'T')],
+             6: [('B', 'T')], 7: [('L', 'T')], 8: [('T', 'L')], 9: [('T', 'B')],
+             11: [('T', 'R')], 12: [('R', 'L')], 13: [('R', 'B')], 14: [('B', 'L')]}
+    nxt = {}
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        c = int(case[y, x])
+        if c in (5, 10):                               # saddle: decide by the centre value
+            centre = (tl[y, x] + tr[y, x] + br[y, x] + bl[y, x]) / 4 > level
+            if c == 5:
+                segs = [('L', 'T'), ('R', 'B')] if centre else [('L', 'B'), ('R', 'T')]
+            else:
+                segs = [('T', 'R'), ('B', 'L')] if centre else [('T', 'L'), ('B', 'R')]
+        else:
+            segs = table[c]
+        for a, b in segs:
+            ka = (a, y, x); kb = (b, y, x)
+            # canonical edge keys shared between neighbouring cells
+            def key(k):
+                e, yy, xx = k
+                if e == 'B': return ('h', yy + 1, xx)
+                if e == 'T': return ('h', yy, xx)
+                if e == 'R': return ('v', yy, xx + 1)
+                return ('v', yy, xx)
+            pa, pb = key(ka), key(kb)
+            pts.setdefault(pa, edge(a, y, x)); pts.setdefault(pb, edge(b, y, x))
+            nxt[pa] = pb
+    loops, seen = [], set()
+    for start in list(nxt):
+        if start in seen: continue
+        loop, k = [], start
+        while k not in seen and k in nxt:
+            seen.add(k); px, py = pts[k]; loop.append((px - 1, py - 1)); k = nxt[k]
+        if len(loop) >= 3: loops.append(loop)
+    return loops
+
+
+def rdp(points, eps):
+    """Ramer-Douglas-Peucker on a closed loop (keeps shape, drops collinear-ish points)."""
+    p = np.asarray(points)
+    if len(p) < 8: return p
+    def _r(a):
+        if len(a) < 3: return a
+        s, e = a[0], a[-1]; d = e - s; n = np.hypot(*d)
+        dist = (np.abs(d[0] * (a - s)[:, 1] - d[1] * (a - s)[:, 0]) / n) if n > 0 else np.hypot(*(a - s).T)
+        i = int(np.argmax(dist))
+        if dist[i] > eps:
+            return np.vstack([_r(a[:i + 1])[:-1], _r(a[i:])])
+        return np.vstack([s, e])
+    half = len(p) // 2
+    return np.vstack([_r(p[:half + 1])[:-1], _r(np.vstack([p[half:], p[:1]]))[:-1]])
+
+
+def path_d(loops, scale, ox, oy, eps):
+    out = []
+    for lp in loops:
+        q = rdp(lp, eps)
+        if len(q) < 3: continue
+        out.append("M" + " L".join(f"{(x - ox) * scale:.3f} {(y - oy) * scale:.3f}" for x, y in q) + " Z")
+    return " ".join(out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--width-mm", type=float, default=55.0, help="finished sticker width (cut line), mm")
+    args = ap.parse_args()
+
+    grey = np.array(Image.open(SRC).convert("L")).astype(np.float64) / 255.0
+    ink = np.clip((0.85 - grey) / 0.7, 0, 1)            # anti-aliased coverage, 0..1
+    H, W = ink.shape
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mpng = os.path.join(tmp, "mask.png")
+        Image.fromarray(((ink > 0.5) * 255).astype(np.uint8)).save(mpng)
+        lab = labels_of(mpng, tmp)
+        ids = set(np.unique(lab[ink > 0.5]).tolist())
+        assert DARK_IDS <= ids, f"component ids changed: {sorted(DARK_IDS - ids)} missing -- re-check DARK_IDS"
+        dark_core = np.isin(lab, list(DARK_IDS)) & (ink > 0.5)
+        red_core = (ink > 0.5) & ~dark_core
+        # grow each colour a few px so the anti-aliased edge pixels get the right colour
+        dark_zone = morph(dark_core, "Dilate", 4, tmp, "dz")
+        red_zone = morph(red_core, "Dilate", 4, tmp, "rz") & ~dark_zone | (red_core & ~dark_core)
+
+        # ---- PNGs (transparent) ----
+        a8 = (ink * 255).astype(np.uint8)
+        blk = np.zeros((H, W, 4), np.uint8); blk[..., 3] = a8
+        Image.fromarray(blk).save(os.path.join(PAINT, "tone-trixie-logo.png"), dpi=(300, 300))
+        col = np.zeros((H, W, 4), np.uint8)
+        for zone, hexc in ((red_zone, RED), (dark_zone, DARK)):
+            rgb = [int(hexc[i:i + 2], 16) for i in (1, 3, 5)]
+            col[zone, :3] = rgb
+        col[..., 3] = a8
+        Image.fromarray(col).save(os.path.join(PAINT, "tone-trixie-logo-colour.png"), dpi=(300, 300))
+
+        # ---- cut outline: close (merge dots), offset, fill holes ----
+        ys, xs = np.nonzero(ink > 0.5)
+        ink_w_px = xs.max() - xs.min()
+        # first guess of scale from the ink width; refined after the outline exists
+        # morphology at 1/DS resolution (disk kernels of ~150 px are too slow full-size); 1/4 = ~0.1 mm/px
+        DS = 4
+        px_per_mm = ink_w_px / (args.width_mm - 2 * OFFSET_MM) / DS
+        pad = int((CLOSE_MM + OFFSET_MM + 2) * px_per_mm)
+        small = np.array(Image.fromarray((ink * 255).astype(np.uint8)).resize(
+            (W // DS, H // DS), Image.BOX)) > 100
+        big = np.pad(small, pad)
+        shape = morph(big, "Close", CLOSE_MM * px_per_mm, tmp, "cl")
+        shape = morph(shape, "Dilate", OFFSET_MM * px_per_mm, tmp, "of")
+        shape = fill_holes(shape, tmp)
+        # soften the stair-steps, then trace; map back to full-res ink coords
+        sm = np.array(Image.fromarray((shape * 255).astype(np.uint8)).resize(
+            (shape.shape[1] * 2, shape.shape[0] * 2), Image.BICUBIC)).astype(np.float64) / 255.0
+        cut_loops = [[(x / 2 * DS - pad * DS, y / 2 * DS - pad * DS) for x, y in lp] for lp in trace(sm)]
+        cut = np.asarray(max(cut_loops, key=len))            # one outer cut only
+        # smooth the cut: circular moving average over ~0.8 mm of outline (kills stair-steps)
+        k = max(3, int(0.8 / (1 / (px_per_mm * DS)) / 1))   # window in full-res px of arc
+        step = np.hypot(*np.diff(cut, axis=0).T).mean()
+        win = max(3, int(k / max(step, 1e-6)) | 1)
+        kern = np.ones(win) / win
+        cut = np.stack([np.convolve(np.r_[c[-win:], c, c[:win]], kern, 'same')[win:-win] for c in cut.T], 1)
+        mm_per_px = args.width_mm / (cut[:, 0].max() - cut[:, 0].min())   # cut line = requested width
+        ox, oy = cut[:, 0].min(), cut[:, 1].min()            # cut-shape origin in ink coords
+        Wmm = args.width_mm; Hmm = (cut[:, 1].max() - oy) * mm_per_px
+        cut_loops = [cut.tolist()]
+
+        red_d = path_d(trace(ink * red_zone), mm_per_px, ox, oy, 0.35)
+        dark_d = path_d(trace(ink * dark_zone), mm_per_px, ox, oy, 0.35)
+        cut_d = path_d(cut_loops, mm_per_px, ox, oy, 0.6)
+
+    m = 3.0                                                   # page margin around the sticker, mm
+    svg = f'''<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="{Wmm + 2*m:.2f}mm" height="{Hmm + 2*m:.2f}mm"
+     viewBox="{-m:.2f} {-m:.2f} {Wmm + 2*m:.2f} {Hmm + 2*m:.2f}">
+  <title>Tone Trixie domed sticker - {Wmm:.1f} x {Hmm:.1f} mm, 1:1</title>
+  <g id="background"><path d="{cut_d}" fill="#FFFFFF"/></g>
+  <g id="red" fill="{RED}"><path d="{red_d}" fill-rule="evenodd"/></g>
+  <g id="dark" fill="{DARK}"><path d="{dark_d}" fill-rule="evenodd"/></g>
+  <g id="CutContour"><path d="{cut_d}" fill="none" stroke="{CUT}" stroke-width="0.0882"/></g>
+</svg>
+'''
+    svg_path = os.path.join(PAINT, "tone-trixie-sticker.svg")
+    with open(svg_path, "w") as fh:
+        fh.write(svg)
+    subprocess.run(["rsvg-convert", "-f", "pdf", svg_path, "-o", svg_path[:-4] + ".pdf"], check=True)
+    subprocess.run(["rsvg-convert", "-f", "png", "-w", "1400", "-b", "#d9d9d9", svg_path,
+                    "-o", os.path.join(PAINT, "tone-trixie-sticker-preview.png")], check=True)
+    print(f"sticker {Wmm:.1f} x {Hmm:.1f} mm  ({1/mm_per_px:.1f} px/mm source)  -> {os.path.relpath(PAINT)}")
+
+
+if __name__ == "__main__":
+    main()
