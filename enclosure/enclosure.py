@@ -166,6 +166,18 @@ LEFT = [  # (board_ref, label, y_enclosure, dia, kind, z_axis)
     ("J11", "HP", 84.0, 8.0, "hp", HP_Z),
 ]
 
+# RIGHT wall holes (X=BOX_W wall), viewed from outside. (board_ref, label, y_enclosure, dia, kind, z_axis)
+# CHASSIS GROUND screw (added 2026-12-18): O3.2 clearance for M3 x 8 + star washer + ring lug + nut; wire
+#   to the input-jack sleeve / board GND. On the BODY (not the bottom lid) so the lid opens without
+#   unplugging anything; the lid bonds through its BARE mating rim + screws (paint the outside only).
+#   Beside IN A (x113.8) but UNDER the board (board bottom z24.4): at y95 the IN A body ends ~x121 and the
+#   screw tail only reaches ~x132, so the inside is clear. ⚠ Check the base-plate battery box by eye.
+#   Scrape bare metal inside under the lug.
+GND_SCREW_D = 3.2
+RIGHT = [
+    (None, "GND", 95.0, GND_SCREW_D, "gnd", 12.0),
+]
+
 def panel_anchors_board():
     """⚠ SUPERSEDED (see header). Returns the ORIGINAL auto-placement, NOT the hand-tuned board.
     Kept only so gen_place.py still imports; do not use it to reposition the committed board."""
