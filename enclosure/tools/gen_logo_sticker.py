@@ -20,13 +20,14 @@ Needs numpy + Pillow (Homebrew python3.10 has both) and ImageMagick `magick` (la
 rsvg-convert for the PDF/preview. No scipy: contours are traced here with marching squares.
   python3.10 enclosure/tools/gen_logo_sticker.py [--width-mm 55]
 """
-import argparse, os, subprocess, tempfile
+import argparse, os, subprocess, sys, tempfile
 import numpy as np
 from PIL import Image
 
 HERE  = os.path.dirname(os.path.abspath(__file__))
 PAINT = os.path.join(HERE, "..", "paint")
 SRC   = os.path.join(PAINT, "tone-trixie-stencil.jpeg")
+sys.path.insert(0, HERE)
 
 # Matched to the builder's actual nail polish (photo IMG_3760, white-balanced on the paint, 2026-12-28):
 #   red measured #7D1714..#8B2522 (photo reads darker than life) -> deep crimson / oxblood
@@ -270,45 +271,72 @@ def main():
     print(f"sticker {Wmm:.1f} x {Hmm:.1f} mm  ({1/mm_per_px:.1f} px/mm source)  -> {os.path.relpath(PAINT)}")
 
     # ================================================================ UV DTF (raised UV transfer) =========
-    # Same ink, same scale as the sticker, but NO background and NO cut line: UV DTF transfers only the ink.
-    # Artboard = the ink bounding box + a small margin. Separate solid-black VARNISH layer = where to build
-    # the raised gloss (identical to the ink) for shops that run varnish as its own channel.
+    # FACE SIZE (builder, 2026-12-28): the logo spans the top face -- size + centre from gen_logo_layout.placement()
+    # (drilling-template outline inset by LOGO_MARGIN). NO background, NO cut line: UV DTF transfers only the ink.
+    # Ink is KNOCKED OUT over every top-face hole + clearance (gen_logo_layout.keepouts()), so it goes on in one
+    # piece and nothing is trimmed on the box. Separate solid-black VARNISH layer = where to build the raised gloss.
+    import gen_logo_layout as lay
     ix0, iy0 = (xs.min() - ox) * mm_per_px, (ys.min() - oy) * mm_per_px
     iw, ih = (xs.max() - xs.min()) * mm_per_px, (ys.max() - ys.min()) * mm_per_px
+    assert abs(iw / ih - lay.LOGO_ASPECT) < 0.01, f"artwork aspect {iw/ih:.4f} != gen_logo_layout.LOGO_ASPECT"
+    cx, cy, W, H = lay.placement()
+    k = W / iw                                              # sticker-scale mm -> face mm
     mg = 1.0
-    vb = f"{ix0 - mg:.3f} {iy0 - mg:.3f} {iw + 2*mg:.3f} {ih + 2*mg:.3f}"
-    LW, LH = iw + 2*mg, ih + 2*mg
-    ink_g = (f'<g id="red" fill="{RED}"><path d="{red_d}" fill-rule="evenodd"/></g>\n'
-             f'  <g id="dark" fill="{DARK}"><path d="{dark_d}" fill-rule="evenodd"/></g>')
-    var_g = (f'<g id="varnish" fill="#000000"><path d="{red_d}" fill-rule="evenodd"/>'
-             f'<path d="{dark_d}" fill-rule="evenodd"/></g>')
-    tag = f"{iw:.0f}mm"
+    LW, LH = W + 2 * mg, H + 2 * mg
+    A = lambda x: mg + (x - (cx - W / 2))                   # enclosure frame -> artboard (y down)
+    B = lambda y: mg + ((cy + H / 2) - y)
+
+    def circ(x, y, r):
+        return (f"M{x - r:.3f} {y:.3f} A{r:.3f} {r:.3f} 0 1 0 {x + r:.3f} {y:.3f} "
+                f"A{r:.3f} {r:.3f} 0 1 0 {x - r:.3f} {y:.3f} Z")
+    holes = []
+    for sh in lay.keepouts():
+        if sh[0] == "circle":
+            _, x, y, d = sh; holes.append(circ(A(x), B(y), d / 2))
+        elif sh[0] == "rect":
+            _, x, y, w, h = sh
+            holes.append(f"M{A(x):.3f} {B(y + h):.3f} h{w:.3f} v{h:.3f} h{-w:.3f} Z")
+        else:                                               # stadium: shaft travel slot widened to the washer
+            _, x, y0, y1, d = sh; r = d / 2; ya, yb = B(y1), B(y0)
+            holes.append(f"M{A(x) - r:.3f} {ya:.3f} A{r:.3f} {r:.3f} 0 0 1 {A(x) + r:.3f} {ya:.3f} "
+                         f"L{A(x) + r:.3f} {yb:.3f} A{r:.3f} {r:.3f} 0 0 1 {A(x) - r:.3f} {yb:.3f} Z")
+    clip = (f'<clipPath id="knockout" clipPathUnits="userSpaceOnUse"><path clip-rule="evenodd" '
+            f'd="M-1 -1 H{LW + 1:.3f} V{LH + 1:.3f} H-1 Z {" ".join(holes)}"/></clipPath>')
+    place = f'translate({mg:.3f} {mg:.3f}) scale({k:.6f}) translate({-ix0:.4f} {-iy0:.4f})'
+    ink_g = (f'<g clip-path="url(#knockout)"><g transform="{place}">'
+             f'<g id="red" fill="{RED}"><path d="{red_d}" fill-rule="evenodd"/></g>'
+             f'<g id="dark" fill="{DARK}"><path d="{dark_d}" fill-rule="evenodd"/></g></g></g>')
+    var_g = (f'<g clip-path="url(#knockout)"><g transform="{place}"><g id="varnish" fill="#000000">'
+             f'<path d="{red_d}" fill-rule="evenodd"/><path d="{dark_d}" fill-rule="evenodd"/></g></g></g>')
+    tag = "face"
 
     def write(name, body, w, h, viewbox, dpi=600, png=True):
         p = os.path.join(PAINT, name + ".svg")
         with open(p, "w") as fh:
             fh.write(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" '
                      f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{w:.3f}mm" height="{h:.3f}mm" '
-                     f'viewBox="{viewbox}">\n  {body}\n</svg>\n')
+                     f'viewBox="{viewbox}">\n  <defs>{clip}</defs>\n  {body}\n</svg>\n')
         subprocess.run(["rsvg-convert", "-f", "pdf", p, "-o", p[:-4] + ".pdf"], check=True)
         if png:   # transparent PNG at true size + DPI tag (rsvg sizes mm -> px at --dpi)
             q = p[:-4] + ".png"
             subprocess.run(["rsvg-convert", "-f", "png", "-d", str(dpi), "-p", str(dpi), p, "-o", q], check=True)
             magick(q, "-units", "PixelsPerInch", "-density", str(dpi), q)
 
+    vb = f"0 0 {LW:.3f} {LH:.3f}"
     write(f"tone-trixie-uvdtf-{tag}", ink_g, LW, LH, vb)
     write(f"tone-trixie-uvdtf-{tag}-varnish", var_g, LW, LH, vb)
 
-    # A4 gang sheet: as many copies as fit, 6 mm apart, centred. One sheet = a whole batch + spares.
-    PW, PH, gap = 210.0, 297.0, 6.0
+    # A3 gang sheet (a face-size logo is too big for more than one per A4): as many as fit, 6 mm apart.
+    PW, PH, gap = 297.0, 420.0, 6.0
     nx, ny = int((PW - 10 + gap) // (LW + gap)), int((PH - 10 + gap) // (LH + gap))
     x0 = (PW - (nx * LW + (nx - 1) * gap)) / 2; y0 = (PH - (ny * LH + (ny - 1) * gap)) / 2
-    uses = "\n  ".join(
-        f'<use xlink:href="#logo" transform="translate({x0 + i*(LW+gap) - (ix0 - mg):.3f} '
-        f'{y0 + j*(LH+gap) - (iy0 - mg):.3f})"/>' for j in range(ny) for i in range(nx))
-    write(f"tone-trixie-uvdtf-{tag}-A4-x{nx*ny}", f'<defs><g id="logo">{ink_g}</g></defs>\n  {uses}',
+    uses = "\n  ".join(f'<use xlink:href="#logo" transform="translate({x0 + i*(LW+gap):.3f} {y0 + j*(LH+gap):.3f})"/>'
+                        for j in range(ny) for i in range(nx))
+    write(f"tone-trixie-uvdtf-{tag}-A3-x{nx*ny}", f'<defs><g id="logo">{ink_g}</g></defs>\n  {uses}',
           PW, PH, f"0 0 {PW} {PH}", dpi=300)
-    print(f"uv dtf  {iw:.1f} x {ih:.1f} mm ink; A4 gang sheet {nx} x {ny} = {nx*ny} logos")
+    print(f"uv dtf  face: ink {W:.1f} x {H:.1f} mm (x{k:.3f} of the sticker), {len(holes)} knock-outs; "
+          f"A3 gang sheet {nx} x {ny} = {nx*ny}")
+    subprocess.run([sys.executable, os.path.join(HERE, "gen_logo_layout.py")], check=True)
 
 
 if __name__ == "__main__":

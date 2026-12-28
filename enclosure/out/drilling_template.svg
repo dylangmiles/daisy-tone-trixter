@@ -62,6 +62,8 @@
 <line x1="72.13" y1="104.83" x2="74.53" y2="104.83" stroke="#555" stroke-width="0.2"/>
 <line x1="73.33" y1="103.63" x2="73.33" y2="106.03" stroke="#555" stroke-width="0.2"/>
 <text x="81.33" y="105.83" class="dim" text-anchor="start">H2 standoff base 14 sq</text>
+<rect x="60.88" y="65.33" width="122.91" height="107.00" fill="none" stroke="#777" stroke-width="0.25" stroke-dasharray="4 1 1 1"/>
+<text x="61.88" y="68.53" class="dim" text-anchor="start">logo transfer 122.9x107.0 (ink box)</text>
 <line x1="77.53" y1="60.33" x2="77.53" y2="63.33" stroke="#111" stroke-width="0.4"/>
 <line x1="99.33" y1="60.33" x2="99.33" y2="63.33" stroke="#111" stroke-width="0.4"/>
 <line x1="117.33" y1="60.33" x2="117.33" y2="63.33" stroke="#111" stroke-width="0.4"/>

@@ -188,6 +188,14 @@ for ref, hx_, hy_ in e.STANDOFFS:
     anc = 'start' if inward > 0 else 'end'
     s += _txt(lx, TY(hy_) + 1.0, f"{ref} standoff base {b:g} sq", 'dim', anc)
 
+# Logo (UV DTF transfer, layout A): its ink box, dash-dot -- the transfer is knocked out over the holes, so it
+# registers on them; this is only for reference. Numbers from tools/gen_logo_layout.placement().
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gen_logo_layout as _lay
+_lcx, _lcy, _lw, _lh = _lay.placement()
+s += _rect(TX(_lcx - _lw/2), TY(_lcy + _lh/2), _lw, _lh, stroke='#777', dash='4 1 1 1', sw=0.25)
+s += _txt(TX(_lcx - _lw/2) + 1.0, TY(_lcy + _lh/2) + 3.2, f"logo transfer {_lw:.1f}x{_lh:.1f} (ink box)", 'dim', 'start')
+
 # rear jacks: ticks where they exit the BACK WALL edge (top of the top view) -- align with the flap
 for ref, label, xc, size, kind, z in e.REAR:
     s += _line(TX(xc), oy - 1.5, TX(xc), oy + 1.5, stroke='#111', sw=0.4)

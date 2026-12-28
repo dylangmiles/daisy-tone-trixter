@@ -14,9 +14,14 @@ python3.10 enclosure/tools/gen_logo_sticker.py --width-mm 45  # e.g. to fit left
 | `tone-trixie-logo-colour.png` | two-colour logo, transparent: T stroke **crimson**, ONE + RIXIE **brown-black** |
 | `tone-trixie-sticker.pdf` / `.svg` | **print file for the doming shop**: 1:1, vector, cut line included |
 | `tone-trixie-sticker-preview.png` | quick look (grey = outside the sticker) |
-| `tone-trixie-uvdtf-51mm.png` / `.pdf` / `.svg` | **UV DTF transfer**: ink only (no background, no cut line), 51 × 44.4 mm, PNG 600 dpi transparent |
-| `tone-trixie-uvdtf-51mm-varnish.*` | raised-varnish layer (solid black = build up gloss here; same shapes as the ink) |
-| `tone-trixie-uvdtf-51mm-A4-x15.*` | A4 gang sheet, 15 logos (10 pedals + spares), PNG 300 dpi |
+| `tone-trixie-uvdtf-face.png` / `.pdf` / `.svg` | **UV DTF transfer, face size**: ink only (no background, no cut line), **122.9 × 107 mm**, PNG 600 dpi transparent, **knocked out** over the screen, LEDs, encoder and footswitches |
+| `tone-trixie-uvdtf-face-varnish.*` | raised-varnish layer (solid black = build up gloss here; same shapes as the ink) |
+| `tone-trixie-uvdtf-face-A3-x6.*` | A3 gang sheet, 6 logos (2 sheets = 10 pedals + spares), PNG 300 dpi |
+| `../out/logo_layout.svg` / `_preview.png` | where it sits on the top face (layout A), with the knock-outs |
+
+**Layout A (builder, 2026-12-28):** the logo spans the top face: the drilling-template outline (142.6 × 119) inset
+6 mm, centred (`tools/gen_logo_layout.py`). The screen window cuts a piece out of the T crossbar; accepted.
+Knock-outs = hole + clearance: footswitch Ø18, LED Ø5, screen window +1 mm, encoder slot widened to a Ø14 washer.
 
 ⚠ **Stencil cuts filled (2026-12-28):** the source was drawn as a stencil; the 5 cuts in the T (1 stem, 4 in the
 note-head oval) and the 4 in the O are filled in every output. The separate dots, blobs and streaks stay separate.
@@ -37,9 +42,11 @@ note-head oval) and the 4 in the O are filled in every output. The separate dots
 
 ## UV DTF (raised UV transfer): send the printer this
 
-- **File:** `tone-trixie-uvdtf-51mm-A4-x15.pdf` (gang sheet) or the single `tone-trixie-uvdtf-51mm.png` (600 dpi,
-  transparent, true size). Ink only: no background, no cut line.
-- **Raised / "3D" varnish** over the ink: `tone-trixie-uvdtf-51mm-varnish.png` if they want it as its own layer.
+- **File:** `tone-trixie-uvdtf-face-A3-x6.pdf` (gang sheet; order 2 sheets) or the single `tone-trixie-uvdtf-face.png`
+  (600 dpi, transparent, **true size 122.9 × 107 mm — print at 100 %**). Ink only: no background, no cut line.
+- **Raised / "3D" varnish** over the ink: `tone-trixie-uvdtf-face-varnish.png` if they want it as its own layer.
+- **Placing it:** the carrier film is clear — line the knock-outs up over their holes (screen window, LEDs, encoder,
+  footswitches) before pressing down; they are the registration marks.
 - **Colours:** as above (crimson ~7622 C, brown-black ~4975 C); bring a polish bottle to match.
 - **White underbase** under the ink only (fine on the white enclosure).
 - Apply on **fully cured gloss** (5–7 days), IPA clean, rub firmly, peel the carrier slowly; **no clear coat over it**.
