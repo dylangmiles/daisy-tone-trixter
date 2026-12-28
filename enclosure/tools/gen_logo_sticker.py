@@ -28,8 +28,11 @@ HERE  = os.path.dirname(os.path.abspath(__file__))
 PAINT = os.path.join(HERE, "..", "paint")
 SRC   = os.path.join(PAINT, "tone-trixie-stencil.jpeg")
 
-RED  = "#C8102E"     # "nail-polish red"  ~ Pantone 186 C
-DARK = "#1F3A2D"     # very dark green    ~ Pantone 5535 C (swap for #111111 for black)
+# Matched to the builder's actual nail polish (photo IMG_3760, white-balanced on the paint, 2026-12-28):
+#   red measured #7D1714..#8B2522 (photo reads darker than life) -> deep crimson / oxblood
+#   letters measured #230A06 -> warm brown-black (NOT green)
+RED  = "#93272C"     # ~ Pantone 7622 C
+DARK = "#3F2021"     # ~ Pantone 4975 C (warm brown-black; Black 4 C is the alternative)
 CUT  = "#FF00FF"     # CutContour hairline (spot colour by convention, never printed)
 
 # ImageMagick connected-component ids (8-connected, threshold 50%) that are the LETTERS.

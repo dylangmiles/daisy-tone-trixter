@@ -11,15 +11,16 @@ python3.10 enclosure/tools/gen_logo_sticker.py --width-mm 45  # e.g. to fit left
 | File | What |
 |---|---|
 | `tone-trixie-logo.png` | black logo, **transparent** background |
-| `tone-trixie-logo-colour.png` | two-colour logo, transparent: T stroke **red**, ONE + RIXIE **dark green** |
+| `tone-trixie-logo-colour.png` | two-colour logo, transparent: T stroke **crimson**, ONE + RIXIE **brown-black** |
 | `tone-trixie-sticker.pdf` / `.svg` | **print file for the doming shop**: 1:1, vector, cut line included |
 | `tone-trixie-sticker-preview.png` | quick look (grey = outside the sticker) |
 
 ## Domed sticker: send the shop this
 
 - **File:** `tone-trixie-sticker.pdf` (or the `.svg`). Vector, **1:1, 55 × 48.4 mm** finished size.
-- **Colours:** red `#C8102E` (~Pantone 186 C, "nail-polish red") — the T stroke, drips and dots;
-  very dark green `#1F3A2D` (~Pantone 5535 C) — ONE and RIXIE. (Black `#111111` is the alternative for the letters.)
+- **Colours (matched to the nail polish on the prototype, 2026-12-28):** deep crimson `#93272C` (~**Pantone 7622 C**)
+  — the T stroke, drips and dots; warm brown-black `#3F2021` (~**Pantone 4975 C**, or Black 4 C) — ONE and RIXIE.
+  Best match: give the shop the **polish bottles** or a painted sample; phone/screen colour is approximate.
 - **Background:** **white** vinyl inside the cut line, to match the white enclosure.
 - **Cut line:** the thin **magenta** outline (layer `CutContour`) is the **contour cut, not printed**. One single
   outer cut, about 2 mm outside the ink; every splash dot is inside it.
