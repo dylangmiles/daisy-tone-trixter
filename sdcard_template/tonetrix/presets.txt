@@ -334,8 +334,9 @@ comp.auto: 0
 #     shifts. `dump` when it lands and write the numbers back here.
 # ⚠ Card-only: walden-nt1a.wav is an SD file (no built-in fallback entry), same as tanglewood-slide.
 # Same K&K → no pad, guitar at full volume (the K&K has no volume), watch `clips` on hard strums.
+# studio mic-match IR: walden-20261219T210421.wav (take 20261219T210421); EQ off
 name: walden
-ir: walden-nt1a.wav
+ir: walden-20261219T210421.wav
 in.on: 1
 eq.on: 1
 comp.on: 1
@@ -349,12 +350,12 @@ out.on: 1
 # the quieter normalised signal; the makeup field (5th) is 0 because `comp.auto` ignores it (1/avg-GR instead).
 ir.norm: 1
 comp.auto: 1
-in.level: 1.0
+in.level: 1.83
 eq.lo: [120, 0.0]
 eq.mid: [600, -3.5, 1.0]
 eq.hi: [3500, -1.0]
-comp: [-30, 3.0, 10, 400, 0]
-out.level: 1.88
+comp: [-27, 3.0, 43, 400, 0.0]
+out.level: 1.10
 pga: 0
 # ⚠ Neve-style transformer saturation (xfmr, Daisy-only). Sits post-EQ / pre-comp. Adds low-order
 # harmonics weighted to the lows/low-mids for "1073" body and warmth -- it thickens, it does NOT
@@ -369,6 +370,7 @@ xfmr: [6, 4, 0.1, 10000, -1.5, 1.0]
 # ear-derived make-up for the un-normalised IR + fixed comp makeup — both gone now.
 byp.level: 1.0
 bk.level: 1.00
+ir.dry: 0.00
 
 ---
 # =========================================================================
