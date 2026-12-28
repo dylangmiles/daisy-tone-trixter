@@ -40,6 +40,16 @@ CUT  = "#FF00FF"     # CutContour hairline (spot colour by convention, never pri
 #   RIXIE: R 18+19 · I 17 · X 20 · I 21 · E 14 · dash over E 16 · dot after E 24
 DARK_IDS = {5, 6, 7, 8, 9, 10, 12, 14, 16, 17, 18, 19, 20, 21, 24}
 
+# STENCIL CUTS FILLED (builder, 2026-12-28): the source was drawn as a stencil, so the T stroke and the O are
+# broken by thin bridges (~0.3 mm). A printed/domed/UV-DTF logo doesn't need them. Each group is re-joined by
+# filling ONLY where two of its pieces come within BRIDGE_PX of each other, so no other outline changes.
+#   T stroke: 2 crossbar+upper stem · 13 S-swoop + top of the oval · 28 30 31 the oval pieces
+#   (29, just outside the oval's right edge, is a SEPARATE splash blob -- not part of the group)
+#   O (of ONE): the four quarters 7 8 9 10 (its centre hole stays open)
+#   (builder: 5 cuts in the T -- 1 in the stem, 4 in the note-head oval -- and 4 in the O; the separate dots,
+#    blobs and streaks stay separate.) Radius = smallest that joins each group into ONE piece (measured).
+BRIDGE_GROUPS = [({2, 13, 28, 30, 31}, 24), ({7, 8, 9, 10}, 26)]   # joins at 22 / 26 px (measured)
+
 CLOSE_MM  = 6.0      # merge splash dots + round the inner corners of the cut outline
 OFFSET_MM = 2.0      # white border from the ink out to the cut line
 
@@ -171,6 +181,24 @@ def main():
         lab = labels_of(mpng, tmp)
         ids = set(np.unique(lab[ink > 0.5]).tolist())
         assert DARK_IDS <= ids, f"component ids changed: {sorted(DARK_IDS - ids)} missing -- re-check DARK_IDS"
+        # ---- fill the stencil bridges (see BRIDGE_GROUPS) ----
+        filled = np.zeros_like(ink, bool)
+        for gi, (grp, r) in enumerate(BRIDGE_GROUPS):
+            gmask_full = np.isin(lab, list(grp)) & (ink > 0.5)
+            yy, xx = np.nonzero(gmask_full)                  # work in the group's own box (+ margin): faster
+            y0, y1 = max(yy.min() - 2*r, 0), min(yy.max() + 2*r, ink.shape[0])
+            x0, x1 = max(xx.min() - 2*r, 0), min(xx.max() + 2*r, ink.shape[1])
+            L, G = lab[y0:y1, x0:x1], gmask_full[y0:y1, x0:x1]
+            near = sum(morph(L == cid, "Dilate", r, tmp, f"b{gi}_{cid}").astype(np.int16) for cid in grp)
+            new = morph(G, "Close", r, tmp, f"bc{gi}") & (near >= 2) & ~G
+            # check: the group alone is now ONE connected piece
+            chk = os.path.join(tmp, f"chk{gi}.png")
+            Image.fromarray(((G | new) * 255).astype(np.uint8)).save(chk)
+            n = len(set(np.unique(labels_of(chk, tmp)[G]).tolist()))
+            assert n == 1, f"stencil bridges not all closed for {sorted(grp)}: {n} pieces -- raise its radius"
+            filled[y0:y1, x0:x1] |= new
+            lab[y0:y1, x0:x1][new] = min(grp)               # bridge takes its group's colour
+        ink = np.maximum(ink, filled.astype(np.float64))
         dark_core = np.isin(lab, list(DARK_IDS)) & (ink > 0.5)
         red_core = (ink > 0.5) & ~dark_core
         # grow each colour a few px so the anti-aliased edge pixels get the right colour
@@ -240,6 +268,47 @@ def main():
     subprocess.run(["rsvg-convert", "-f", "png", "-w", "1400", "-b", "#d9d9d9", svg_path,
                     "-o", os.path.join(PAINT, "tone-trixie-sticker-preview.png")], check=True)
     print(f"sticker {Wmm:.1f} x {Hmm:.1f} mm  ({1/mm_per_px:.1f} px/mm source)  -> {os.path.relpath(PAINT)}")
+
+    # ================================================================ UV DTF (raised UV transfer) =========
+    # Same ink, same scale as the sticker, but NO background and NO cut line: UV DTF transfers only the ink.
+    # Artboard = the ink bounding box + a small margin. Separate solid-black VARNISH layer = where to build
+    # the raised gloss (identical to the ink) for shops that run varnish as its own channel.
+    ix0, iy0 = (xs.min() - ox) * mm_per_px, (ys.min() - oy) * mm_per_px
+    iw, ih = (xs.max() - xs.min()) * mm_per_px, (ys.max() - ys.min()) * mm_per_px
+    mg = 1.0
+    vb = f"{ix0 - mg:.3f} {iy0 - mg:.3f} {iw + 2*mg:.3f} {ih + 2*mg:.3f}"
+    LW, LH = iw + 2*mg, ih + 2*mg
+    ink_g = (f'<g id="red" fill="{RED}"><path d="{red_d}" fill-rule="evenodd"/></g>\n'
+             f'  <g id="dark" fill="{DARK}"><path d="{dark_d}" fill-rule="evenodd"/></g>')
+    var_g = (f'<g id="varnish" fill="#000000"><path d="{red_d}" fill-rule="evenodd"/>'
+             f'<path d="{dark_d}" fill-rule="evenodd"/></g>')
+    tag = f"{iw:.0f}mm"
+
+    def write(name, body, w, h, viewbox, dpi=600, png=True):
+        p = os.path.join(PAINT, name + ".svg")
+        with open(p, "w") as fh:
+            fh.write(f'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" '
+                     f'xmlns:xlink="http://www.w3.org/1999/xlink" width="{w:.3f}mm" height="{h:.3f}mm" '
+                     f'viewBox="{viewbox}">\n  {body}\n</svg>\n')
+        subprocess.run(["rsvg-convert", "-f", "pdf", p, "-o", p[:-4] + ".pdf"], check=True)
+        if png:   # transparent PNG at true size + DPI tag (rsvg sizes mm -> px at --dpi)
+            q = p[:-4] + ".png"
+            subprocess.run(["rsvg-convert", "-f", "png", "-d", str(dpi), "-p", str(dpi), p, "-o", q], check=True)
+            magick(q, "-units", "PixelsPerInch", "-density", str(dpi), q)
+
+    write(f"tone-trixie-uvdtf-{tag}", ink_g, LW, LH, vb)
+    write(f"tone-trixie-uvdtf-{tag}-varnish", var_g, LW, LH, vb)
+
+    # A4 gang sheet: as many copies as fit, 6 mm apart, centred. One sheet = a whole batch + spares.
+    PW, PH, gap = 210.0, 297.0, 6.0
+    nx, ny = int((PW - 10 + gap) // (LW + gap)), int((PH - 10 + gap) // (LH + gap))
+    x0 = (PW - (nx * LW + (nx - 1) * gap)) / 2; y0 = (PH - (ny * LH + (ny - 1) * gap)) / 2
+    uses = "\n  ".join(
+        f'<use xlink:href="#logo" transform="translate({x0 + i*(LW+gap) - (ix0 - mg):.3f} '
+        f'{y0 + j*(LH+gap) - (iy0 - mg):.3f})"/>' for j in range(ny) for i in range(nx))
+    write(f"tone-trixie-uvdtf-{tag}-A4-x{nx*ny}", f'<defs><g id="logo">{ink_g}</g></defs>\n  {uses}',
+          PW, PH, f"0 0 {PW} {PH}", dpi=300)
+    print(f"uv dtf  {iw:.1f} x {ih:.1f} mm ink; A4 gang sheet {nx} x {ny} = {nx*ny} logos")
 
 
 if __name__ == "__main__":

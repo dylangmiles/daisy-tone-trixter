@@ -14,6 +14,12 @@ python3.10 enclosure/tools/gen_logo_sticker.py --width-mm 45  # e.g. to fit left
 | `tone-trixie-logo-colour.png` | two-colour logo, transparent: T stroke **crimson**, ONE + RIXIE **brown-black** |
 | `tone-trixie-sticker.pdf` / `.svg` | **print file for the doming shop**: 1:1, vector, cut line included |
 | `tone-trixie-sticker-preview.png` | quick look (grey = outside the sticker) |
+| `tone-trixie-uvdtf-51mm.png` / `.pdf` / `.svg` | **UV DTF transfer**: ink only (no background, no cut line), 51 × 44.4 mm, PNG 600 dpi transparent |
+| `tone-trixie-uvdtf-51mm-varnish.*` | raised-varnish layer (solid black = build up gloss here; same shapes as the ink) |
+| `tone-trixie-uvdtf-51mm-A4-x15.*` | A4 gang sheet, 15 logos (10 pedals + spares), PNG 300 dpi |
+
+⚠ **Stencil cuts filled (2026-12-28):** the source was drawn as a stencil; the 5 cuts in the T (1 stem, 4 in the
+note-head oval) and the 4 in the O are filled in every output. The separate dots, blobs and streaks stay separate.
 
 ## Domed sticker: send the shop this
 
@@ -28,6 +34,15 @@ python3.10 enclosure/tools/gen_logo_sticker.py --width-mm 45  # e.g. to fit left
 - **Adhesive:** permanent, for a smooth gloss-painted aluminium surface.
 - **Quantity:** 20–30 (first batch is 10 pedals, plus spares/test pieces).
 - **Ask:** price per sticker vs. per batch, setup/artwork fees, VAT, turnaround.
+
+## UV DTF (raised UV transfer): send the printer this
+
+- **File:** `tone-trixie-uvdtf-51mm-A4-x15.pdf` (gang sheet) or the single `tone-trixie-uvdtf-51mm.png` (600 dpi,
+  transparent, true size). Ink only: no background, no cut line.
+- **Raised / "3D" varnish** over the ink: `tone-trixie-uvdtf-51mm-varnish.png` if they want it as its own layer.
+- **Colours:** as above (crimson ~7622 C, brown-black ~4975 C); bring a polish bottle to match.
+- **White underbase** under the ink only (fine on the white enclosure).
+- Apply on **fully cured gloss** (5–7 days), IPA clean, rub firmly, peel the carrier slowly; **no clear coat over it**.
 
 ## Fitting
 Gloss clear fully cured (5–7 days) → IPA wipe → place → press firmly edge to edge → no heat for 24 h.
