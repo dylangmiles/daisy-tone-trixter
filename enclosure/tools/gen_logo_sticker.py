@@ -6,11 +6,7 @@ Source: enclosure/paint/tone-trixie-stencil.jpeg (black ink on white, 2240x1850 
 Outputs (enclosure/paint/):
   tone-trixie-logo.png            black ink, transparent background (anti-aliased)
   tone-trixie-logo-colour.png     two-colour, transparent: T stroke RED, ONE + RIXIE DARK
-  tone-trixie-sticker.svg / .pdf  print file for the doming shop, 1:1 in mm:
-                                    layer "background" = white vinyl inside the cut line
-                                    layers "red" / "dark" = the ink, as vector paths
-                                    layer "CutContour"  = magenta 0.25 pt hairline = the cut (NOT printed)
-  tone-trixie-sticker-preview.png  quick look
+  tone-trixie-uvdtf-face*          UV DTF transfer at face size (+ varnish layer, A3 / A4 gang sheets)
 
 Colour split (by connected ink piece, see DARK_IDS): the one big stroke -- crossbar, S-swoop, note-head
 loop, its drips and splash dots -- is the T (RED). The letters O N E and R I X I E, the dash over the last
@@ -251,24 +247,8 @@ def main():
         dark_d = path_d(trace(ink * dark_zone), mm_per_px, ox, oy, 0.35)
         cut_d = path_d(cut_loops, mm_per_px, ox, oy, 0.6)
 
-    m = 3.0                                                   # page margin around the sticker, mm
-    svg = f'''<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="{Wmm + 2*m:.2f}mm" height="{Hmm + 2*m:.2f}mm"
-     viewBox="{-m:.2f} {-m:.2f} {Wmm + 2*m:.2f} {Hmm + 2*m:.2f}">
-  <title>Tone Trixie domed sticker - {Wmm:.1f} x {Hmm:.1f} mm, 1:1</title>
-  <g id="background"><path d="{cut_d}" fill="#FFFFFF"/></g>
-  <g id="red" fill="{RED}"><path d="{red_d}" fill-rule="evenodd"/></g>
-  <g id="dark" fill="{DARK}"><path d="{dark_d}" fill-rule="evenodd"/></g>
-  <g id="CutContour"><path d="{cut_d}" fill="none" stroke="{CUT}" stroke-width="0.0882"/></g>
-</svg>
-'''
-    svg_path = os.path.join(PAINT, "tone-trixie-sticker.svg")
-    with open(svg_path, "w") as fh:
-        fh.write(svg)
-    subprocess.run(["rsvg-convert", "-f", "pdf", svg_path, "-o", svg_path[:-4] + ".pdf"], check=True)
-    subprocess.run(["rsvg-convert", "-f", "png", "-w", "1400", "-b", "#d9d9d9", svg_path,
-                    "-o", os.path.join(PAINT, "tone-trixie-sticker-preview.png")], check=True)
-    print(f"sticker {Wmm:.1f} x {Hmm:.1f} mm  ({1/mm_per_px:.1f} px/mm source)  -> {os.path.relpath(PAINT)}")
+    # (domed-sticker print file DROPPED 2026-12-29 -- builder went UV DTF; the cut outline above still sets the
+    #  artwork scale that the UV DTF output is derived from.)
 
     # ================================================================ UV DTF (raised UV transfer) =========
     # FACE SIZE (builder, 2026-12-28): the logo spans the top face -- size + centre from gen_logo_layout.placement()
@@ -326,16 +306,19 @@ def main():
     write(f"tone-trixie-uvdtf-{tag}", ink_g, LW, LH, vb)
     write(f"tone-trixie-uvdtf-{tag}-varnish", var_g, LW, LH, vb)
 
-    # A3 gang sheet (a face-size logo is too big for more than one per A4): as many as fit, 6 mm apart.
-    PW, PH, gap = 297.0, 420.0, 6.0
-    nx, ny = int((PW - 10 + gap) // (LW + gap)), int((PH - 10 + gap) // (LH + gap))
-    x0 = (PW - (nx * LW + (nx - 1) * gap)) / 2; y0 = (PH - (ny * LH + (ny - 1) * gap)) / 2
-    uses = "\n  ".join(f'<use xlink:href="#logo" transform="translate({x0 + i*(LW+gap):.3f} {y0 + j*(LH+gap):.3f})"/>'
-                        for j in range(ny) for i in range(nx))
-    write(f"tone-trixie-uvdtf-{tag}-A3-x{nx*ny}", f'<defs><g id="logo">{ink_g}</g></defs>\n  {uses}',
-          PW, PH, f"0 0 {PW} {PH}", dpi=300)
+    # Gang sheets: as many as fit, 6 mm apart, centred. A3 holds 6 face-size logos, A4 holds 2.
+    sheets = []
+    for sheet, PW, PH in (("A3", 297.0, 420.0), ("A4", 210.0, 297.0)):
+        gap = 6.0
+        nx, ny = int((PW - 10 + gap) // (LW + gap)), int((PH - 10 + gap) // (LH + gap))
+        x0 = (PW - (nx * LW + (nx - 1) * gap)) / 2; y0 = (PH - (ny * LH + (ny - 1) * gap)) / 2
+        uses = "\n  ".join(f'<use xlink:href="#logo" transform="translate({x0 + i*(LW+gap):.3f} {y0 + j*(LH+gap):.3f})"/>'
+                            for j in range(ny) for i in range(nx))
+        write(f"tone-trixie-uvdtf-{tag}-{sheet}-x{nx*ny}", f'<defs><g id="logo">{ink_g}</g></defs>\n  {uses}',
+              PW, PH, f"0 0 {PW} {PH}", dpi=300)
+        sheets.append(f"{sheet} {nx} x {ny} = {nx*ny}")
     print(f"uv dtf  face: ink {W:.1f} x {H:.1f} mm (x{k:.3f} of the sticker), {len(holes)} knock-outs; "
-          f"A3 gang sheet {nx} x {ny} = {nx*ny}")
+          "gang sheets " + ", ".join(sheets))
     subprocess.run([sys.executable, os.path.join(HERE, "gen_logo_layout.py")], check=True)
 
 
