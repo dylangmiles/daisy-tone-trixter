@@ -27,6 +27,7 @@ centred screen.
 - `gen_template.py` — 1:1 **OUTSIDE drilling template** (box net: top face + rear/left/right wall flaps). → `out/drilling_template.svg`
 - `gen_side_elevation.py` — 1:1 **side elevation** (Z-stack of OLED/encoder/Seed/jack/cavity). → `out/side_elevation.svg`
 - `gen_rear_wall_template.py` — 1:1 **rear-wall fit template** seen from behind (jack row + IN B combo vs the lid floors). → `out/rear_wall_xlr_template.svg`
+- `gen_tayda_drill.py` — **Tayda drill-tool coordinates** for the Tayda 1590XX-style box (face-centre mm, +0.4 mm coat on Ø, OLED/slot as lines, combo omitted). → `out/tayda_drill.md`
 - `gen_logo_sticker.py` — logo: transparent PNGs + **face-size UV DTF transfer** (knock-outs, varnish layer, A3/A4 gang sheets), placed by `gen_logo_layout.py`. → `paint/` (see `paint/README.md`)
 - `gen_place.py` — ⚠ **dead** (old auto-placer; board placement is hand-tuned in pcbnew). Needs KiCad's `pcbnew`.
 
