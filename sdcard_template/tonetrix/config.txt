@@ -1,4 +1,4 @@
-# Tone Trixter — global config
+# Tone Trixie — global config
 # Flow-style YAML: flat "key: value", # comments. No significant indentation.
 
 a.preset: default       # CH A (guitar) preset at power-on -- an inst preset from presets.txt

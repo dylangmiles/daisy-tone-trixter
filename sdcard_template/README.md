@@ -1,33 +1,43 @@
-# Tone Trixter — SD card template
+# Tone Trixie — SD card template
 
 Drag the **`tonetrix/`** folder onto the root of a FAT32-formatted microSD card, so
 the card ends up with:
 
 ```
 /tonetrix/
-  config.txt        global config (boot preset, GR-meter default)
-  presets.txt       preset definitions (this template = the 3 built-ins)
+  config.txt        global config (power-on presets for CH A / CH B, headphone volume, GR meter)
+  presets.txt       preset definitions (every voiced preset lives here)
+  songs.txt         set list for song mode (presets, backing tracks, looper sessions)
   ir/
-    tanglewood.wav  48 kHz mono impulse responses
-    garrison.wav
+    *.wav           48 kHz mono impulse responses
     <your own>.wav  drop in any 48 kHz mono WAV (16/24/32-bit or float)
+  backing/          backing tracks (see backing/README.md)
+/recordings/        created by the pedal: SD recording takes, take-NNNN-main.wav
 ```
+
+No need to take the card out: hold the encoder while powering up and the pedal
+mounts it on your computer as a USB drive.
 
 ## How the pedal uses it
 
 - On boot the pedal mounts the card and, if `/tonetrix/` is present, **the card's
-  presets and IRs override the firmware built-ins.** No card (or no `/tonetrix/`
-  folder) → the pedal runs on its built-in defaults, unchanged.
+  presets and IRs are loaded.** The firmware's only built-in preset is `default`, a
+  transparent passthrough; no card (or no `/tonetrix/` folder) → that is what you get.
 - Any WAV in `/tonetrix/ir/` becomes selectable — by name from a preset's `ir:` field
   and in the encoder **IR** menu. Add your own cab/body IRs here.
-- Edit `config.txt` / `presets.txt` in any text editor. It's flow-style YAML: flat
-  `key: value` lines, inline `[a, b, c]` lists, `#` comments, no indentation traps.
+- A preset's `kind:` (`inst` / `voice` / `ref` / `off`) sets which chain a channel runs;
+  `config.txt` picks the power-on preset for each channel (`a.preset`, `b.preset`).
+- Edit `config.txt` / `presets.txt` / `songs.txt` in any text editor. They're flow-style
+  YAML: flat `key: value` lines, inline `[a, b, c]` lists, `#` comments, no indentation
+  traps. Each file's header documents its keys.
 
-## UART helpers (115200 baud)
+## Console helpers (USB serial, 115200 baud)
 
-- `sdcfg`   — show what was loaded from the card
-- `sdir`    — list the IR table (built-in + scanned SD WAVs; `*` = current)
-- `sdreload`— re-read the card after editing, without a power cycle
+- `preload` — re-read presets, songs and the IR list after editing, without a power cycle
+- `irs`     — list the IRs on the card (`*` = current)
+- `dump`    — print the live preset, copy-ready for `presets.txt`
+
+Pulling the card out and putting it back in also reloads everything.
 
 ## IR file requirements
 
