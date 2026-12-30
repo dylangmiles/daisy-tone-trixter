@@ -1,4 +1,4 @@
-# Tone Trixter PCB — rev A
+# Tone Trixie PCB — Rev B
 
 KiCad 10 project. **The schematic is GENERATED**: edit `tools/gen_schematic.py`, run it, never hand-edit
 `tone_trixter.kicad_sch` (the next run overwrites it). Design intent and every value's reason are in

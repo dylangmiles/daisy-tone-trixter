@@ -1,4 +1,4 @@
-# Tone Trixter — enclosure
+# Tone Trixie — enclosure
 
 1590XX landscape box. **`enclosure.py` is the single source of truth** for the box + panel-part
 positions, shared with the PCB (the board placement in `../pcb/` is made to match it, so the template

@@ -1,4 +1,4 @@
-# Tone Trixter — presets
+# Tone Trixie — presets
 # =========================================================================
 # Flow-style YAML. One preset per block; "---" (or the next "name:") starts a
 # new one. Any key you omit inherits the firmware's built-in "default" preset,
@@ -14,6 +14,8 @@
 #               with pga at 0 the makeup for the analog gain now lives here)
 #   eq.lo:      [freq_Hz, gain_dB]           low shelf
 #   eq.mid:     [freq_Hz, gain_dB, Q]        mid peak
+#   eq.mid2:    [freq_Hz, gain_dB, Q]        second mid peak, flat if omitted. Both peaks
+#               reach 40 Hz..8 kHz, Q 0.3..10 (e.g. cut a fundamental and its 3rd harmonic)
 #   eq.hi:      [freq_Hz, gain_dB]           high shelf
 #   comp:       [thresh_dB, ratio, attack_ms, release_ms, makeup_dB]
 #   out.level:  final output level, ~0.0..1.0

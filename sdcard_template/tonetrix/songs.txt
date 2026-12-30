@@ -1,4 +1,4 @@
-# Tone Trixter — songs (SONG MODE)
+# Tone Trixie — songs (SONG MODE)
 # =========================================================================
 # Flow-style YAML, same shape as presets.txt: "name:" starts a song, "---"
 # between songs is optional, # comments, no significant indentation.
