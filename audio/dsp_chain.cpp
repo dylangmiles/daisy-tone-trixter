@@ -27,24 +27,30 @@ const char *dsp_chain_kind_name(int kind) {
 char dsp_chain_ch_letter(int ch) { return ch == CH_B ? 'b' : 'a'; }
 
 // ---------------------------------------------------------------------------
-// Stage: 3-band EQ — low shelf, mid peak, high shelf + optional low-cut / high-cut
+// Stage: 4-band EQ — low shelf, two mid peaks (mid, mid2), high shelf + optional low-cut / high-cut
+// ⚠ mid2 added 2026-12-30 (targeting a note's fundamental AND its 3rd harmonic at once, e.g. G3 honk at
+// 196 + 588 Hz). Seed gain 0 dB = flat, so presets without `eq.mid2` are unchanged. Both peaks reach
+// 40 Hz-8 kHz with Q up to 10 (was mid 200 Hz-4 kHz, Q <= 4 -- couldn't reach a 196 Hz fundamental).
 // ---------------------------------------------------------------------------
 // Butterworth Q for the cuts. Off at the extreme of their range (hp_freq ≤ 25 Hz, lp_freq ≥ 19 kHz).
-enum { EQ_LO_F, EQ_LO_G, EQ_MID_F, EQ_MID_G, EQ_MID_Q, EQ_HI_F, EQ_HI_G, EQ_HP_F, EQ_LP_F, EQ_N };
+enum { EQ_LO_F, EQ_LO_G, EQ_MID_F, EQ_MID_G, EQ_MID_Q, EQ_MID2_F, EQ_MID2_G, EQ_MID2_Q, EQ_HI_F, EQ_HI_G, EQ_HP_F, EQ_LP_F, EQ_N };
 
 static const Param k_eq_seed[EQ_N] = {   // voiced for warm open-G acoustic slide (K&K), dialed 2026-06-08
     { "lo_freq",   150.0f,   40.0f,   500.0f,   5.0f, "Hz" },   // +3 dB shelf: body/warmth
     { "lo_gain",     3.0f,  -15.0f,    15.0f,   0.5f, "dB" },
-    { "mid_freq",  800.0f,  200.0f,  4000.0f,  10.0f, "Hz" },   // -3 dB scoop: de-honk, vocal mids
+    { "mid_freq",  800.0f,   40.0f,  8000.0f,  10.0f, "Hz" },   // -3 dB scoop: de-honk, vocal mids
     { "mid_gain",   -3.0f,  -15.0f,    15.0f,   0.5f, "dB" },
-    { "mid_q",       1.0f,    0.3f,     4.0f,   0.1f, "Q"  },
+    { "mid_q",       1.0f,    0.3f,    10.0f,   0.1f, "Q"  },
+    { "mid2_freq", 600.0f,   40.0f,  8000.0f,  10.0f, "Hz" },   // second peak, flat (0 dB) unless a preset sets it
+    { "mid2_gain",   0.0f,  -15.0f,    15.0f,   0.5f, "dB" },
+    { "mid2_q",      2.0f,    0.3f,    10.0f,   0.1f, "Q"  },
     { "hi_freq",  1500.0f, 1500.0f, 12000.0f,  50.0f, "Hz" },   // -2 dB shelf: roll off slide scrape
     { "hi_gain",    -2.0f,  -15.0f,    15.0f,   0.5f, "dB" },
     { "hp_freq",    20.0f,   20.0f,   400.0f,   5.0f, "Hz" },   // low-cut (rumble/boom/plosives); 20 = off
     { "lp_freq", 20000.0f, 2000.0f, 20000.0f, 100.0f, "Hz" },   // high-cut (fizz/scrape); 20k = off
 };
 
-typedef struct { Biquad lo, mid, hi, hp, lp; bool hp_on, lp_on; } EqState;
+typedef struct { Biquad lo, mid, mid2, hi, hp, lp; bool hp_on, lp_on; } EqState;
 
 static void eq_recompute(Stage *s, float fs) {
     EqState *st = (EqState *)s->state;
@@ -52,11 +58,13 @@ static void eq_recompute(Stage *s, float fs) {
     // Preserve filter memory across retune so live knob sweeps don't click.
     float lz1 = st->lo.z1,  lz2 = st->lo.z2;
     float mz1 = st->mid.z1, mz2 = st->mid.z2;
+    float nz1 = st->mid2.z1, nz2 = st->mid2.z2;
     float hz1 = st->hi.z1,  hz2 = st->hi.z2;
     float pz1 = st->hp.z1,  pz2 = st->hp.z2;
     float qz1 = st->lp.z1,  qz2 = st->lp.z2;
     biquad_lowshelf (&st->lo,  fs, p[EQ_LO_F].value,  0.707f,           p[EQ_LO_G].value);
     biquad_peaking  (&st->mid, fs, p[EQ_MID_F].value, p[EQ_MID_Q].value, p[EQ_MID_G].value);
+    biquad_peaking  (&st->mid2, fs, p[EQ_MID2_F].value, p[EQ_MID2_Q].value, p[EQ_MID2_G].value);
     biquad_highshelf(&st->hi,  fs, p[EQ_HI_F].value,  0.707f,           p[EQ_HI_G].value);
     st->hp_on = p[EQ_HP_F].value > 25.0f;
     st->lp_on = p[EQ_LP_F].value < 19000.0f;
@@ -64,6 +72,7 @@ static void eq_recompute(Stage *s, float fs) {
     if (st->lp_on) biquad_lowpass (&st->lp, fs, p[EQ_LP_F].value, 0.707f);
     st->lo.z1 = lz1;  st->lo.z2 = lz2;
     st->mid.z1 = mz1; st->mid.z2 = mz2;
+    st->mid2.z1 = nz1; st->mid2.z2 = nz2;
     st->hi.z1 = hz1;  st->hi.z2 = hz2;
     st->hp.z1 = pz1;  st->hp.z2 = pz2;
     st->lp.z1 = qz1;  st->lp.z2 = qz2;
@@ -76,6 +85,7 @@ static void eq_process(Stage *s, float *buf, int n) {
         if (st->hp_on) x = biquad_process(&st->hp, x);   // low-cut first (kill rumble before the rest)
         x = biquad_process(&st->lo,  x);
         x = biquad_process(&st->mid, x);
+        x = biquad_process(&st->mid2, x);                 // flat at 0 dB; always run (no click on enable)
         x = biquad_process(&st->hi,  x);
         if (st->lp_on) x = biquad_process(&st->lp, x);    // high-cut last
         buf[i] = x;
@@ -629,6 +639,10 @@ int dsp_chain_load_preset(int ch, int idx) {
     c->eq_p[EQ_LO_F].value   = p->lo_f;  c->eq_p[EQ_LO_G].value  = p->lo_g;
     c->eq_p[EQ_MID_F].value  = p->mid_f; c->eq_p[EQ_MID_G].value = p->mid_g;
     c->eq_p[EQ_MID_Q].value  = p->mid_q;
+    if (p->mid2_f > 0.f) {                                   // 0 = not specified = keep the flat seed
+        c->eq_p[EQ_MID2_F].value = p->mid2_f; c->eq_p[EQ_MID2_G].value = p->mid2_g;
+        if (p->mid2_q > 0.f) c->eq_p[EQ_MID2_Q].value = p->mid2_q;
+    }
     c->eq_p[EQ_HI_F].value   = p->hi_f;  c->eq_p[EQ_HI_G].value  = p->hi_g;
     if (p->hp_f > 0.f) c->eq_p[EQ_HP_F].value = p->hp_f;     // 0 = not specified = off (seed 20 Hz)
     if (p->lp_f > 0.f) c->eq_p[EQ_LP_F].value = p->lp_f;

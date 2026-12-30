@@ -124,6 +124,8 @@ typedef struct {
     float ch_rate, ch_depth, ch_delay, ch_mix;
     bool  reverb_on;
     float rv_size, rv_damp, rv_mix;
+    // ⚠ 2026-12-30: second EQ peak `eq.mid2: [freq, gain, q]`; mid2_f 0 = not specified (flat seed).
+    float mid2_f, mid2_g, mid2_q;
 } Preset;
 
 int         dsp_chain_preset_count(void);
