@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import enclosure as e
 
 COAT = 0.4
+OLED_R = 3.0             # OLED window corner radius, finished (builder, 2026-12-31)
 PILOT_D = 3.6            # combo centre pilot (enters as 4.0 with the coat); wholly in the body wall
 TAYDA_FACE_T = 2.2
 TAYDA_SIDE_H = 33.2 + TAYDA_FACE_T          # 35.4
@@ -45,11 +46,23 @@ ex, ey = e.ENCODER
 holes.append(("A", "encoder shaft (slot rear end)", e.ENC_DIA, TX(ex, ey), TY(ex, ey)))
 holes.append(("A", "encoder slot front end", e.ENC_DIA, TX(ex, ey - e.ENC_SLOT_FWD), TY(ex, ey - e.ENC_SLOT_FWD)))
 shapes = []   # (side, name, centre X, centre Y, width (Tayda X), height (Tayda Y)) -- Tayda "Rectangle" shape
-shapes.append(("A", "encoder slot middle", (TX(ex, ey) + TX(ex, ey - e.ENC_SLOT_FWD)) / 2, TY(ex, ey),
-               e.ENC_SLOT_FWD, e.ENC_DIA + COAT))
+r = (e.ENC_DIA + COAT) / 2
+for sy, nm in ((r, "left"), (-r, "right")):
+    lines.append(("A", f"encoder slot edge ({nm})", TX(ex, ey - e.ENC_SLOT_FWD), TY(ex, ey) + sy, TX(ex, ey), TY(ex, ey) + sy))
 ox, oy = e.OLED_CTR
-# rotated: the 33 side runs along Tayda Y (height), the 17 side along Tayda X (width)
-shapes.append(("A", f"OLED window {e.OLED_W:.0f}x{e.OLED_H:.0f}", TX(ox, oy), TY(ox, oy), e.OLED_H + COAT, e.OLED_W + COAT))
+# rotated: the 33 side runs along Tayda Y, the 17 side along Tayda X. Rounded corners = 4 corner holes + 4
+# tangent lines (Tayda shapes have no radius). Finished radius OLED_R; cut radius OLED_R + COAT/2.
+# A 3 mm radius does not clip the active area (29.42 x 14.7): its corner stays ~0.8 mm inside the arc.
+cx_, cy_ = TX(ox, oy), TY(ox, oy)
+hw, hh = (e.OLED_H + COAT) / 2, (e.OLED_W + COAT) / 2
+rc = OLED_R + COAT / 2
+ix, iy = hw - rc, hh - rc                     # corner-hole centres, from the window centre
+for sx, sy, nm in ((-1, 1, "front-left"), (1, 1, "rear-left"), (1, -1, "rear-right"), (-1, -1, "front-right")):
+    holes.append(("A", f"OLED corner R{OLED_R:g} ({nm})", 2 * OLED_R, cx_ + sx * ix, cy_ + sy * iy))
+lines.append(("A", "OLED edge (front)", cx_ - hw, cy_ - iy, cx_ - hw, cy_ + iy))
+lines.append(("A", "OLED edge (rear)",  cx_ + hw, cy_ - iy, cx_ + hw, cy_ + iy))
+lines.append(("A", "OLED edge (right)", cx_ - ix, cy_ - hh, cx_ + ix, cy_ - hh))
+lines.append(("A", "OLED edge (left)",  cx_ - ix, cy_ + hh, cx_ + ix, cy_ + hh))
 # ---- Side B: rear wall (jacks)
 for ref, label, x, dia, kind, z in e.REAR:
     if kind == "combo":
@@ -85,15 +98,21 @@ for h in holes:
     side, name, dia, X, Y = h[:5]
     d = f"{h[5]:.2f}" if len(h) > 5 else "—"
     out.append(f"| {side} | {name} | **{dia + COAT:.2f}** | {f(X)} | {f(Y)} | {d} |")
-out.append("\n## Shapes (Side A) — Shapes tab, Type = Rectangle\n")
-out.append("| Part | Center X | Center Y | Width | Height |")
+out.append("\n## Lines (Side A) — Lines tab\n")
+out.append("| Part | X1 | Y1 | X2 | Y2 |")
 out.append("|---|---|---|---|---|")
-for side, name, cx, cy, w, h in shapes:
-    out.append(f"| {name} | {f(cx)} | {f(cy)} | {f(w)} | {f(h)} |")
-out.append(f"\nEncoder slot = the two Ø{e.ENC_DIA + COAT:.1f} holes + the rectangle between them ({e.ENC_DIA:.0f} × {e.ENC_DIA + e.ENC_SLOT_FWD:.1f} overall).")
+for side, name, x1, y1, x2, y2 in lines:
+    out.append(f"| {name} | {f(x1)} | {f(y1)} | {f(x2)} | {f(y2)} |")
+if shapes:
+    out.append("\n## Shapes (Side A) — Shapes tab, Type = Rectangle\n")
+    out.append("| Part | Center X | Center Y | Width | Height |")
+    out.append("|---|---|---|---|---|")
+    for side, name, cx, cy, w, h in shapes:
+        out.append(f"| {name} | {f(cx)} | {f(cy)} | {f(w)} | {f(h)} |")
+out.append(f"\nEncoder slot = the two Ø{e.ENC_DIA + COAT:.1f} holes + the two tangent lines ({e.ENC_DIA:.0f} × {e.ENC_DIA + e.ENC_SLOT_FWD:.1f} overall).")
 out.append("The slot runs FORWARD of the shaft, so in the preview the encoder pair looks offset from the OLED centre — the SHAFT is level with it.")
-out.append(f"OLED window = one rectangle, {e.OLED_H + COAT:.1f} wide × {e.OLED_W + COAT:.1f} tall in Tayda's view (incl. coat) → {e.OLED_W:.0f} × {e.OLED_H:.0f} finished.")
-out.append("Tayda's shapes have no corner radius; the cutter leaves its own small internal radius.\n")
+out.append(f"OLED window = 4 corner holes Ø{2*OLED_R + COAT:.1f} + 4 tangent lines → {e.OLED_W:.0f} × {e.OLED_H:.0f} finished with R{OLED_R:g} corners")
+out.append(f"({e.OLED_H + COAT:.1f} wide × {e.OLED_W + COAT:.1f} tall in Tayda's view, incl. coat). Same trick as the encoder slot.\n")
 out.append("## Not drilled by Tayda\n")
 for n in notes: out.append(f"- {n}")
 out.append("- IN B combo LOWER M3 screw (Ø3.2): lands in the lid edge — mark from the real connector after opening the O24, lid on.")
