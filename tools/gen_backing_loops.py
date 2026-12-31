@@ -593,6 +593,25 @@ STYLES = {
                        (8, 0.22), (10, 0.32), (12, 0.22), (14, 0.34)],
         }),
 
+    # ---- added 2026-12-31 --------------------------------------------------------------------
+    "clearly": dict(
+        fn="clear", bpm=122, bars=4, div=16, swing=0.05,
+        note="Light reggae-pop lilt: kick on 1 and 3, cross-stick on 2 and 4, hat leaning on the "
+             "offbeat 'and' (the skank), quiet shaker 16ths, soft rim pickup into the turnaround. "
+             "I Can See Clearly Now feel -- bright and bouncy, not a one-drop.",
+        # Johnny Nash "I Can See Clearly Now" (2026-12-31): a FEEL, not a cover. Rendered at 100 / 112
+        # (learning ramp) and 122 (~the record; an estimate, not measured -- nudge with --bpm).
+        pattern={
+            "kick":   [(0, 0.90), (8, 0.75)],
+            "rim":    [(4, 0.70), (12, 0.75)],
+            "hat":    [(2, 0.48), (6, 0.48), (10, 0.48), (14, 0.50)],
+            "shaker": [(0, 0.16), (1, 0.12), (3, 0.14), (5, 0.12), (7, 0.14),
+                       (9, 0.12), (11, 0.14), (13, 0.12), (15, 0.14)],
+        },
+        fill_from=13,
+        fill={"rim":  [(13, 0.40), (15, 0.55)],
+              "hato": [(14, 0.45)]}),
+
     "boogie": dict(
         fn="boogie", bpm=112, bars=12, div=12, swing=0.0,
         note="12-bar shuffle boogie bed for practising the bass-line boogie: kick on all four (light, so the "

@@ -37,6 +37,7 @@ usually sits, **not measured against any recording**, so expect to want a nudge.
 | `delta81`   |  81 | **Sparse Delta shuffle**: kick 1 & 3, rim 2 & 4, whisper of hat | **"Walking Blues" — Muddy Waters**, **"Sweet Home Chicago"** *(requested)* |
 | `ballad62`  |  62 | **Slow 4/4 ballad, as sparse as it gets**: kick on 1, rim on 3, brushed 2 & 4 barely there | **"Desperado" — Eagles** *(requested)* |
 | `folksh92`  |  92 | Slow brushed **12/8 shuffle** (in four), swirl on the "and" | **"Angel from Montgomery" — Prine / Raitt** *(requested)* |
+| `clear100` / `clear112` / `clear122` | 100–122 | **Light reggae-pop lilt**: kick 1 & 3, cross-stick 2 & 4, hat on the offbeat "and" (the skank), quiet shaker 16ths, soft rim pickup into the turnaround | **"I Can See Clearly Now" — Johnny Nash**, a tempo ramp; 122 ≈ the record (estimated) *(requested 2026-12-31)* |
 | `wonder96`  |  96 | **Sparse ballad**: soft kick 1 (+ lighter 3), cross-stick 2 & 4, quiet real shaker on 8ths, no fill | **"Wonderful Tonight" — Eric Clapton** *(simplified 2026-12-07)* |
 | `folksh96`  |  96 | Gentle 12/8 lilt, brushed (the busier old Wonderful Tonight bed) | spare |
 | `boogie100` / `boogie112` | 100 / 112 | **12-bar shuffle boogie**, loop = one full 12-bar form: light kick on all four, snare 2 & 4, shuffled hat, turnaround fill in bar 12 | boogie bass-line practice *(requested 2026-12-07)* |
