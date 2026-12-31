@@ -447,7 +447,7 @@ processing would be both wrong and a waste of the budget.
 ⚠ **`backing_service()` runs in the FOREGROUND, never the audio callback.** It reads the SD card,
 which blocks; `SERVICE_BUDGET_US` caps how long it may spend per pass.
 
-⚠ **The backing folder is scanned into a fixed table — `BACKING_MAX_FILES`, now 64 (was 16, then 48 until 2026-10-28).** Past
+⚠ **The backing folder is scanned into a fixed table — `BACKING_MAX_FILES`, now 96 (was 16, then 48 until 2026-10-28, 64 until 2026-12-31).** Past
 the limit the scan just stops, in directory order, and the missing loops show up only as `backing not
 found` on whichever songs name them (2026-09-18: 18 files, `soul150` and `blues71` gone). The scan
 now prints `!! … more than N files` when it fills. Same class as the `presets.txt` buffer: a silent

@@ -261,3 +261,15 @@ backing: boogie100
 ---
 name: Boogie 112
 backing: boogie112
+---
+# Johnny Nash "I Can See Clearly Now" (2026-12-31) -- SPARSE reggae-pop lilt: soft kick 1 (lighter 3),
+# cross-stick 2 & 4, quiet hat on the offbeat 'and' (the skank). No shaker, no fill (first take was too busy).
+# Beds: gen_backing_loops.py clearly --bpm N. A tempo RAMP; ~122 = the record (estimated, not measured).
+name: See Clearly100
+backing: clear100
+---
+name: See Clearly112
+backing: clear112
+---
+name: See Clearly122
+backing: clear122
