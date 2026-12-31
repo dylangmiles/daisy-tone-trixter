@@ -14,13 +14,15 @@ Side heights: a hole's depth below the FACE OUTER surface is kept the same as on
 (the board hangs from the face): d = (CAVITY_H - z) + TAYDA_FACE_T. Tayda side (body) height 35.4
 (33.2 inside + 2.2 face) -> centre 17.7 from the face. On B, +Y is AWAY from the face (toward the lid);
 on C, +X is toward the face; on E, +X is away from the face.
-The IN B combo (O24 across the lid seam) + its 2 M3 screws are OMITTED: drill them by hand, lid on.
+The IN B combo (O24 across the lid seam) gets only a centre PILOT; open it to O24 by hand with the lid on.
+Its 2 M3 screws are omitted: the lower one falls in the lid edge, and both are marked from the real part.
 """
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import enclosure as e
 
 COAT = 0.4
+PILOT_D = 3.6            # combo centre pilot (enters as 4.0 with the coat); wholly in the body wall
 TAYDA_FACE_T = 2.2
 TAYDA_SIDE_H = 33.2 + TAYDA_FACE_T          # 35.4
 CX, CY = e.BOX_W / 2, e.BOX_D / 2
@@ -50,7 +52,9 @@ for k in range(4):
 # ---- Side B: rear wall (jacks)
 for ref, label, x, dia, kind, z in e.REAR:
     if kind == "combo":
-        notes.append(f"{label} combo O{dia:.0f} at face-x {fx(x):+.1f}, {depth(z):.2f} below the face: OMITTED (drill by hand, lid on)")
+        notes.append(f"{label} combo O{dia:.0f} at face-x {fx(x):+.1f}, {depth(z):.2f} below the face: only a PILOT is drilled "
+                     f"by Tayda; open it to O{dia:.0f} by hand with the LID ON (step drill centres in the pilot)")
+        holes.append(("B", f"{label} combo PILOT (centre only)", PILOT_D, fx(x), depth(z) - TAYDA_SIDE_H / 2, depth(z)))
         continue
     holes.append(("B", label, dia, fx(x), depth(z) - TAYDA_SIDE_H / 2, depth(z)))
 # ---- Side C: left wall (viewed from outside, face edge on the RIGHT)
@@ -83,7 +87,7 @@ out.append(f"\nEncoder slot = the two Ø{e.ENC_DIA + COAT:.1f} holes + the two s
 out.append(f"OLED window = 4 lines, {e.OLED_W + COAT:.1f} × {e.OLED_H + COAT:.1f} (incl. coat) → {e.OLED_W:.0f} × {e.OLED_H:.0f} finished.\n")
 out.append("## Not drilled by Tayda\n")
 for n in notes: out.append(f"- {n}")
-out.append("- IN B combo 2× M3 screws (Ø3.2): mark from the real connector after drilling the O24.")
+out.append("- IN B combo 2× M3 screws (Ø3.2): mark from the real connector after opening the O24 (the lower one lands in the lid edge).")
 out.append("- H1/H2 snap-standoff bases are stuck inside — not drilled.\n")
 out.append("## Face print\n")
 out.append("`paint/tone-trixie-uvdtf-face.png` (122.9 × 107.0 mm, transparent, knock-outs for every face hole) is placed")
