@@ -6,10 +6,11 @@ Tayda conventions (from their drill tool, 2026-12-30):
   * every position is mm from the CENTRE of that side, +X right, +Y up, as drawn in their unfolded net
     (Side A = face, B above it, C left, D below, E right), viewed from OUTSIDE;
   * add 0.4 mm to every diameter for the powder coat (they drill first, then coat); min hole 3 mm;
-  * rectangles / slots are built from LINES.
-Mapping used here: Side A = top face, B = REAR wall (jacks), C = LEFT wall (HP), E = RIGHT wall (GND),
-D = front wall (nothing). Face (x, y) -> (x - BOX_W/2, y - BOX_D/2); the face layout is unchanged because
-both boxes are centred on the same face centre.
+  * rectangles via the Shapes tab (Rectangle: centre X/Y, width, height; no corner radius) or LINES.
+⚠ Tayda draws the 1590XX PORTRAIT (builder, 2026-12-31): their X runs along the SHORT (121) side and Y along
+the LONG (145) side. So our layout is ROTATED 90°: Tayda X = our y - BOX_D/2 (rear = +X, right), Tayda Y =
+-(our x - BOX_W/2) (player-left = up). Sides: E (right) = REAR wall (jacks), B (top) = LEFT wall (HP),
+D (bottom) = RIGHT wall (GND), C (left) = front wall (nothing). Face print is rotated 90° CW to match.
 Side heights: a hole's depth below the FACE OUTER surface is kept the same as on the Hammond board stack
 (the board hangs from the face): d = (CAVITY_H - z) + TAYDA_FACE_T. Tayda side (body) height 35.4
 (33.2 inside + 2.2 face) -> centre 17.7 from the face. On B, +Y is AWAY from the face (toward the lid);
@@ -27,55 +28,56 @@ TAYDA_FACE_T = 2.2
 TAYDA_SIDE_H = 33.2 + TAYDA_FACE_T          # 35.4
 CX, CY = e.BOX_W / 2, e.BOX_D / 2
 
-def fx(x): return x - CX
+def fx(x): return x - CX          # our frame, centred
 def fy(y): return y - CY
+def TX(x, y): return fy(y)        # Tayda face X  (our rear = +X)
+def TY(x, y): return -fx(x)       # Tayda face Y  (our player-left = +Y)
 def depth(z): return (e.CAVITY_H - z) + TAYDA_FACE_T     # below the face outer surface
-def f(v): return f"{v:.2f}"
+def f(v): return f"{v + 0.0:.2f}".replace("-0.00", "0.00")
 
 holes, lines, notes = [], [], []
 # ---- Side A: face
 for i, (x, y) in enumerate(e.FOOTSW):
-    holes.append(("A", f"footswitch {'L' if i == 0 else 'R'}", e.FS_DIA, fx(x), fy(y)))
+    holes.append(("A", f"footswitch {'L' if i == 0 else 'R'}", e.FS_DIA, TX(x, y), TY(x, y)))
 for i, (x, y) in enumerate(e.LEDS):
-    holes.append(("A", f"LED {i+1}", e.LED_DIA, fx(x), fy(y)))
+    holes.append(("A", f"LED {i+1}", e.LED_DIA, TX(x, y), TY(x, y)))
 ex, ey = e.ENCODER
-holes.append(("A", "encoder shaft (slot rear end)", e.ENC_DIA, fx(ex), fy(ey)))
-holes.append(("A", "encoder slot front end", e.ENC_DIA, fx(ex), fy(ey - e.ENC_SLOT_FWD)))
-r = (e.ENC_DIA + COAT) / 2
-for sx in (-r, r):
-    lines.append(("A", "encoder slot side", fx(ex) + sx, fy(ey - e.ENC_SLOT_FWD), fx(ex) + sx, fy(ey)))
+holes.append(("A", "encoder shaft (slot rear end)", e.ENC_DIA, TX(ex, ey), TY(ex, ey)))
+holes.append(("A", "encoder slot front end", e.ENC_DIA, TX(ex, ey - e.ENC_SLOT_FWD), TY(ex, ey - e.ENC_SLOT_FWD)))
+shapes = []   # (side, name, centre X, centre Y, width (Tayda X), height (Tayda Y)) -- Tayda "Rectangle" shape
+shapes.append(("A", "encoder slot middle", (TX(ex, ey) + TX(ex, ey - e.ENC_SLOT_FWD)) / 2, TY(ex, ey),
+               e.ENC_SLOT_FWD, e.ENC_DIA + COAT))
 ox, oy = e.OLED_CTR
-hw, hh = (e.OLED_W + COAT) / 2, (e.OLED_H + COAT) / 2
-c = [(fx(ox) - hw, fy(oy) - hh), (fx(ox) + hw, fy(oy) - hh), (fx(ox) + hw, fy(oy) + hh), (fx(ox) - hw, fy(oy) + hh)]
-for k in range(4):
-    lines.append(("A", f"OLED window {e.OLED_W:.0f}x{e.OLED_H:.0f} edge {k+1}", *c[k], *c[(k + 1) % 4]))
+# rotated: the 33 side runs along Tayda Y (height), the 17 side along Tayda X (width)
+shapes.append(("A", f"OLED window {e.OLED_W:.0f}x{e.OLED_H:.0f}", TX(ox, oy), TY(ox, oy), e.OLED_H + COAT, e.OLED_W + COAT))
 # ---- Side B: rear wall (jacks)
 for ref, label, x, dia, kind, z in e.REAR:
     if kind == "combo":
         notes.append(f"{label} combo O{dia:.0f} at face-x {fx(x):+.1f}, {depth(z):.2f} below the face: only a PILOT is drilled "
                      f"by Tayda; open it to O{dia:.0f} by hand with the LID ON (step drill centres in the pilot)")
-        holes.append(("B", f"{label} combo PILOT (centre only)", PILOT_D, fx(x), depth(z) - TAYDA_SIDE_H / 2, depth(z)))
+        holes.append(("E", f"{label} combo PILOT (centre only)", PILOT_D, depth(z) - TAYDA_SIDE_H / 2, -fx(x), depth(z)))
         # Diagonal M3 pair, same sense as gen_template: +DX goes UP (toward the face), -DX goes DOWN (into the
         # lid edge). Only the upper one is in the body wall -> Tayda drills it; the lower one is marked by hand.
         sz = z + e.COMBO_SCREW_DY
-        holes.append(("B", f"{label} combo M3 screw (upper, body wall)", e.COMBO_SCREW_D,
-                      fx(x + e.COMBO_SCREW_DX), depth(sz) - TAYDA_SIDE_H / 2, depth(sz)))
+        holes.append(("E", f"{label} combo M3 screw (upper, body wall)", e.COMBO_SCREW_D,
+                      depth(sz) - TAYDA_SIDE_H / 2, -fx(x + e.COMBO_SCREW_DX), depth(sz)))
         continue
-    holes.append(("B", label, dia, fx(x), depth(z) - TAYDA_SIDE_H / 2, depth(z)))
-# ---- Side C: left wall (viewed from outside, face edge on the RIGHT)
+    holes.append(("E", label, dia, depth(z) - TAYDA_SIDE_H / 2, -fx(x), depth(z)))   # E: +X away from face
+# ---- Side B (top of the net): our LEFT wall (HP). Face edge at B's BOTTOM; +Y away from the face.
 for ref, label, y, dia, kind, z in e.LEFT:
-    holes.append(("C", label, dia, TAYDA_SIDE_H / 2 - depth(z), fy(y), depth(z)))
-# ---- Side E: right wall (face edge on the LEFT)
+    holes.append(("B", label, dia, fy(y), depth(z) - TAYDA_SIDE_H / 2, depth(z)))
+# ---- Side D (bottom of the net): our RIGHT wall (GND). Face edge at D's TOP; -Y away from the face.
 for ref, label, y, dia, kind, z in e.RIGHT:
-    holes.append(("E", label, dia, depth(z) - TAYDA_SIDE_H / 2, fy(y), depth(z)))
+    holes.append(("D", label, dia, fy(y), TAYDA_SIDE_H / 2 - depth(z), depth(z)))
 
 out = []
 out.append("# Tayda drill coordinates — Tone Trixie on the Tayda 1590XX-style box (A-5161)\n")
 out.append("Generated by `enclosure/tools/gen_tayda_drill.py` from `enclosure.py`. **Type these into the Tayda drill tool.**\n")
 out.append("- mm from the **centre of each side**, +X right, +Y up, in Tayda's unfolded net viewed from outside.")
 out.append(f"- Diameters already include **+{COAT} mm** for the powder coat (enter them as shown).")
-out.append("- Sides: **A** = face · **B** = rear wall (jacks; the net side ABOVE the face) · **C** = left wall (HP) · **E** = right wall (GND).")
-out.append("- ⚠ Check in Tayda's preview: jacks on B sit in the half AWAY from the face; HP on C sits just left of C's centre; nothing turns red.\n")
+out.append("- ⚠ Tayda draws the 1590XX **portrait** (long side vertical), so the layout is **rotated 90°**: the jack wall is on the RIGHT.")
+out.append("- Sides: **A** = face · **E** (right) = rear wall (jacks) · **B** (top) = left wall (HP) · **D** (bottom) = right wall (GND) · C = front (nothing).")
+out.append("- Check in the preview: footswitches on the LEFT of the face (front), OLED + encoder on the RIGHT (rear); jacks on E in the half AWAY from the face; nothing turns red.\n")
 out.append("## Holes\n")
 out.append("| Side | Part | Ø enter | X | Y | check: depth below face |")
 out.append("|---|---|---|---|---|---|")
@@ -83,20 +85,27 @@ for h in holes:
     side, name, dia, X, Y = h[:5]
     d = f"{h[5]:.2f}" if len(h) > 5 else "—"
     out.append(f"| {side} | {name} | **{dia + COAT:.2f}** | {f(X)} | {f(Y)} | {d} |")
-out.append("\n## Lines (Side A)\n")
-out.append("| Part | X1 | Y1 | X2 | Y2 |")
+out.append("\n## Shapes (Side A) — Shapes tab, Type = Rectangle\n")
+out.append("| Part | Center X | Center Y | Width | Height |")
 out.append("|---|---|---|---|---|")
-for side, name, x1, y1, x2, y2 in lines:
-    out.append(f"| {name} | {f(x1)} | {f(y1)} | {f(x2)} | {f(y2)} |")
-out.append(f"\nEncoder slot = the two Ø{e.ENC_DIA + COAT:.1f} holes + the two side lines ({e.ENC_DIA:.0f} × {e.ENC_DIA + e.ENC_SLOT_FWD:.1f} overall, runs FORWARD of the shaft).")
-out.append(f"OLED window = 4 lines, {e.OLED_W + COAT:.1f} × {e.OLED_H + COAT:.1f} (incl. coat) → {e.OLED_W:.0f} × {e.OLED_H:.0f} finished.\n")
+for side, name, cx, cy, w, h in shapes:
+    out.append(f"| {name} | {f(cx)} | {f(cy)} | {f(w)} | {f(h)} |")
+out.append(f"\nEncoder slot = the two Ø{e.ENC_DIA + COAT:.1f} holes + the rectangle between them ({e.ENC_DIA:.0f} × {e.ENC_DIA + e.ENC_SLOT_FWD:.1f} overall).")
+out.append("The slot runs FORWARD of the shaft, so in the preview the encoder pair looks offset from the OLED centre — the SHAFT is level with it.")
+out.append(f"OLED window = one rectangle, {e.OLED_H + COAT:.1f} wide × {e.OLED_W + COAT:.1f} tall in Tayda's view (incl. coat) → {e.OLED_W:.0f} × {e.OLED_H:.0f} finished.")
+out.append("Tayda's shapes have no corner radius; the cutter leaves its own small internal radius.\n")
 out.append("## Not drilled by Tayda\n")
 for n in notes: out.append(f"- {n}")
 out.append("- IN B combo LOWER M3 screw (Ø3.2): lands in the lid edge — mark from the real connector after opening the O24, lid on.")
 out.append("- H1/H2 snap-standoff bases are stuck inside — not drilled.\n")
 out.append("## Face print\n")
-out.append("`paint/tone-trixie-uvdtf-face.png` (122.9 × 107.0 mm, transparent, knock-outs for every face hole) is placed")
-out.append("**centred on the face** (its ink box centre = face centre +0.0 / +0.0). On a white box no white underbase is needed.")
-p = os.path.join(os.path.dirname(__file__), "..", "out", "tayda_drill.md")
+out.append("Upload **`paint/tone-trixie-uvdtf-face-tayda.png`** — the face artwork **rotated 90° clockwise** to match Tayda's portrait")
+out.append("view (107.0 wide × 122.9 tall, transparent, knock-outs for every face hole), **centred on the face**. No white underbase on a white box.")
+import subprocess
+here = os.path.dirname(__file__)
+src = os.path.join(here, "..", "paint", "tone-trixie-uvdtf-face.png")
+dst = os.path.join(here, "..", "paint", "tone-trixie-uvdtf-face-tayda.png")
+subprocess.run(["magick", src, "-rotate", "90", "-units", "PixelsPerInch", "-density", "600", dst], check=True)
+p = os.path.join(here, "..", "out", "tayda_drill.md")
 open(p, "w").write("\n".join(out) + "\n")
 print("\n".join(out))
