@@ -596,21 +596,16 @@ STYLES = {
     # ---- added 2026-12-31 --------------------------------------------------------------------
     "clearly": dict(
         fn="clear", bpm=122, bars=4, div=16, swing=0.05,
-        note="Light reggae-pop lilt: kick on 1 and 3, cross-stick on 2 and 4, hat leaning on the "
-             "offbeat 'and' (the skank), quiet shaker 16ths, soft rim pickup into the turnaround. "
-             "I Can See Clearly Now feel -- bright and bouncy, not a one-drop.",
-        # Johnny Nash "I Can See Clearly Now" (2026-12-31): a FEEL, not a cover. Rendered at 100 / 112
-        # (learning ramp) and 122 (~the record; an estimate, not measured -- nudge with --bpm).
+        note="SPARSE reggae-pop lilt: soft kick on 1 (lighter 3), cross-stick on 2 and 4, a quiet hat on "
+             "the offbeat 'and' only. No shaker, no fill. I Can See Clearly Now feel.",
+        # Johnny Nash "I Can See Clearly Now" (2026-12-31): a FEEL, not a cover. First take (shaker 16ths +
+        # rim pickup fill) was "much too busy" -- stripped back the way `wonderful` was. The bed only marks
+        # the pulse and the skank; the guitar carries the song. 100 / 112 ramp, 122 ~ record (estimated).
         pattern={
-            "kick":   [(0, 0.90), (8, 0.75)],
-            "rim":    [(4, 0.70), (12, 0.75)],
-            "hat":    [(2, 0.48), (6, 0.48), (10, 0.48), (14, 0.50)],
-            "shaker": [(0, 0.16), (1, 0.12), (3, 0.14), (5, 0.12), (7, 0.14),
-                       (9, 0.12), (11, 0.14), (13, 0.12), (15, 0.14)],
-        },
-        fill_from=13,
-        fill={"rim":  [(13, 0.40), (15, 0.55)],
-              "hato": [(14, 0.45)]}),
+            "kick": [(0, 0.80), (8, 0.50)],
+            "rim":  [(4, 0.55), (12, 0.60)],
+            "hat":  [(2, 0.30), (6, 0.30), (10, 0.30), (14, 0.32)],
+        }),
 
     "boogie": dict(
         fn="boogie", bpm=112, bars=12, div=12, swing=0.0,
