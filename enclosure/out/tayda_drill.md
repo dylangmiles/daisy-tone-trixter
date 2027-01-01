@@ -55,5 +55,7 @@ OLED window = 4 corner holes Ø6.4 + 4 tangent lines → 33 × 17 finished with 
 
 ## Face print
 
-Upload **`paint/tone-trixie-uvdtf-face-tayda.png`** — the face artwork **rotated 90° clockwise** to match Tayda's portrait
-view (107.0 wide × 122.9 tall, transparent, knock-outs for every face hole), **centred on the face**. No white underbase on a white box.
+Tayda's UV tool takes **PDF only**, artboard exactly **117 × 141 mm** (side A, portrait), CMYK + optional RDG_GLOSS spot layer.
+Upload **`paint/tone-trixie-tayda-uv-face.pdf`** (CMYK only) or **`paint/tone-trixie-tayda-uv-face-gloss.pdf`** (+ RDG_GLOSS over the ink),
+both made by `tools/gen_tayda_uv.py`: the face artwork **rotated 90° clockwise** (jacks = side E on the right), centred,
+knock-outs for every face hole. No white underbase on a white box. (`paint/tone-trixie-uvdtf-face-tayda.png` = the same, raster, for previews.)
