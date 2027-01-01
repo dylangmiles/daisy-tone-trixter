@@ -42,3 +42,13 @@ the T stroke, drips and dots; warm brown-black `#3F2021` (~**Pantone 4975 C**, o
 Gloss clear fully cured (5–7 days) → IPA wipe → place → press firmly edge to edge → no heat for 24 h.
 **No clear coat over the dome.** Default 55 mm fits the front-centre panel between the footswitches
 (x≈31–107, below the LEDs at y=56.5); the area left of the screen is only ~45 mm wide (`--width-mm 45`).
+
+## Tayda UV print (flat, printed by Tayda on the box)
+
+`../tools/gen_tayda_uv.py` → `tone-trixie-tayda-uv-face.pdf` (CMYK) and `tone-trixie-tayda-uv-face-gloss.pdf`
+(CMYK + `RDG_GLOSS` spot over the ink, Tayda's paid gloss add-on). Built to Tayda's UV guide V2 (2026-04-22):
+artboard **exactly 117 × 141 mm, side A portrait**, layers named `CMYK` / `RDG_GLOSS`, DeviceCMYK fills, no fonts
+or images. The artwork is the UV DTF face art **rotated 90° CW** (jacks = side E on the right, as in the drill
+tool), centred; knock-outs land on the Tayda drill holes (checked against `out/tayda_drill.md`). No white underbase on a white box.
+Colours = plain RGB→CMYK of the hex values above: crimson **0/74/70/42**, brown-black **0/49/48/75** — judge on the sample.
+Before ordering, run the file through Tayda's **PDF Analyzer** (login on their guide page).
